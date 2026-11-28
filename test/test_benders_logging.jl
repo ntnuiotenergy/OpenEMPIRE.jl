@@ -32,6 +32,13 @@ using JuMP
         @test probe_lines[2] == "\"asset,quoted\",1.0"
         @test probe_lines[3] == "second,2.0"
 
+        OpenEMPIRE.append_benders_live_rows!(
+            "empty.csv",
+            ("name", "value"),
+            Any[],
+        )
+        @test readlines(joinpath(log_dir, "empty.csv")) == ["name,value"]
+
         trajectory_row = (
             variable = "genInvCap",
             decision_type = "investment",

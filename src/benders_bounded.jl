@@ -97,7 +97,6 @@ function _benders_csv_field(value)
 end
 
 function append_benders_live_rows!(filename, header, rows)
-    isempty(rows) && return nothing
     path = joinpath(benders_live_log_dir(), filename)
     open(path, "a") do io
         if filesize(path) == 0
@@ -777,6 +776,7 @@ function run_benders_by_worker!(
                 "master_objective",
                 "investment_cost",
                 "theta_sum",
+                "master_variable_rows",
                 "lower_bound",
                 "upper_bound",
                 "best_upper_bound",
@@ -786,6 +786,7 @@ function run_benders_by_worker!(
                 root_objective,
                 investment_cost,
                 theta_value,
+                length(master_rows),
                 lower_bound,
                 upper_bound,
                 optimizer.best_upper_bound,
