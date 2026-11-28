@@ -1,3 +1,5 @@
+using Gurobi
+
 const _BOUNDED_WORKER_FORWARD_CACHE = Dict{Int, Tuple{Any, Any}}()
 const BENDERS_GUROBI_LOG_ITERATIONS = 30
 
@@ -85,6 +87,197 @@ function append_benders_live_iteration!(;
     return nothing
 end
 
+function _benders_csv_field(value)
+    text = string(value)
+    if occursin(',', text) || occursin('"', text) ||
+       occursin('\n', text) || occursin('\r', text)
+        return "\"" * replace(text, "\"" => "\"\"") * "\""
+    end
+    return text
+end
+
+function append_benders_live_rows!(filename, header, rows)
+    isempty(rows) && return nothing
+    path = joinpath(benders_live_log_dir(), filename)
+    open(path, "a") do io
+        if filesize(path) == 0
+            println(io, join(_benders_csv_field.(header), ","))
+        end
+        for row in rows
+            println(io, join(_benders_csv_field.(row), ","))
+        end
+        flush(io)
+    end
+    return nothing
+end
+
+function _benders_container_key_tuple(key)
+    index = hasproperty(key, :I) ? getproperty(key, :I) : key
+    return index isa Tuple ? index : (index,)
+end
+
+function _benders_collect_master_variable_rows(
+    master_node,
+    theta_vars,
+    generator_technology,
+)
+    specifications = (
+        (:genInvCap, "investment", "generator", "capacity"),
+        (:genInstalledCap, "installed_capacity", "generator", "capacity"),
+        (:transmissionInvCap, "investment", "transmission", "line"),
+        (:transmissionInstalledCap, "installed_capacity", "transmission", "line"),
+        (:offshoreConvInvCap, "investment", "offshore_converter", "converter"),
+        (:offshoreConvInstalledCap, "installed_capacity", "offshore_converter", "converter"),
+        (:storPWInvCap, "investment", "storage", "power"),
+        (:storPWInstalledCap, "installed_capacity", "storage", "power"),
+        (:storENInvCap, "investment", "storage", "energy"),
+        (:storENInstalledCap, "installed_capacity", "storage", "energy"),
+    )
+    objective = JuMP.objective_function(master_node)
+    rows = NamedTuple[]
+    investment_cost = 0.0
+
+    for (container_name, decision_type, asset_type, capacity_type) in specifications
+        container = master_node[container_name]
+        for key in keys(container)
+            indices = _benders_container_key_tuple(key)
+            variable = container[key]
+            value = JuMP.value(variable)
+            coefficient = JuMP.linear_coefficient(objective, variable)
+            contribution = decision_type == "investment" ? coefficient * value : 0.0
+            investment_cost += contribution
+
+            location, asset_id, technology = if asset_type == "generator"
+                (string(indices[1]), string(indices[2]),
+                 get(generator_technology, string(indices[2]), ""))
+            elseif asset_type == "transmission"
+                (string(indices[1]) * "->" * string(indices[2]),
+                 string(indices[1]) * "->" * string(indices[2]), "")
+            elseif asset_type == "storage"
+                (string(indices[1]), string(indices[2]), string(indices[2]))
+            else
+                (string(indices[1]), string(indices[1]), "")
+            end
+
+            push!(
+                rows,
+                (
+                    variable = string(container_name),
+                    decision_type = decision_type,
+                    asset_type = asset_type,
+                    capacity_type = capacity_type,
+                    strategic_period = string(last(indices)),
+                    location = location,
+                    technology = technology,
+                    asset_id = asset_id,
+                    value = value,
+                    objective_coefficient = coefficient,
+                    objective_contribution = contribution,
+                ),
+            )
+        end
+    end
+
+    theta_value = sum(JuMP.value(theta) for theta in theta_vars)
+    return rows, investment_cost, theta_value
+end
+
+function _benders_master_trajectory_snapshot(
+    root_object,
+    theta_vars,
+    generator_technology,
+)
+    master_node = root_object[:master]
+    proxy_node = Plasmo._convert_remote_to_proxy(root_object, master_node)
+    proxy_theta_vars = Plasmo._convert_remote_to_proxy(root_object, theta_vars)
+    worker = root_object.worker
+    darray = root_object.graph
+    remote_fetch = getfield(Main.Distributed, :remotecall_fetch)
+
+    return remote_fetch(
+        worker,
+        darray,
+        proxy_node,
+        proxy_theta_vars,
+        generator_technology,
+    ) do worker_darray, worker_node, worker_theta_vars, worker_generator_technology
+        local_graph = Plasmo.local_graph(worker_darray)
+        local_node = Plasmo._convert_proxy_to_local(local_graph, worker_node)
+        local_theta_vars = Plasmo._convert_proxy_to_local(
+            local_graph,
+            worker_theta_vars,
+        )
+        _benders_collect_master_variable_rows(
+            local_node,
+            local_theta_vars,
+            worker_generator_technology,
+        )
+    end
+end
+
+function append_benders_master_trajectory!(
+    iteration,
+    rows,
+    previous_values,
+)
+    csv_rows = Any[]
+    for row in rows
+        key = (
+            row.variable,
+            row.strategic_period,
+            row.location,
+            row.technology,
+            row.asset_id,
+        )
+        previous = get(previous_values, key, nothing)
+        delta = previous === nothing ? "" : row.value - previous
+        relative_delta = previous === nothing ? "" :
+            abs(delta) / max(abs(previous), abs(row.value), 1.0)
+        previous_values[key] = row.value
+        push!(
+            csv_rows,
+            (
+                iteration,
+                row.variable,
+                row.decision_type,
+                row.asset_type,
+                row.capacity_type,
+                row.strategic_period,
+                row.location,
+                row.technology,
+                row.asset_id,
+                row.value,
+                delta,
+                relative_delta,
+                row.objective_coefficient,
+                row.objective_contribution,
+            ),
+        )
+    end
+
+    append_benders_live_rows!(
+        "master_trajectory.csv",
+        (
+            "iteration",
+            "variable",
+            "decision_type",
+            "asset_type",
+            "capacity_type",
+            "strategic_period",
+            "location",
+            "technology",
+            "asset_id",
+            "value",
+            "delta",
+            "relative_delta",
+            "objective_coefficient",
+            "objective_contribution",
+        ),
+        csv_rows,
+    )
+    return nothing
+end
+
 function benders_master_gurobi_log(iteration)
     dir = joinpath(benders_live_log_dir(), "gurobi", "master")
     mkpath(dir)
@@ -125,6 +318,7 @@ function _optimize_remote_graph_forward_batch(
     optimizer,
     objects;
     initialize_worker_cache = false,
+    subproblem_metadata = Dict{Int, NamedTuple}(),
 )
     isempty(objects) && return Any[]
 
@@ -145,11 +339,31 @@ function _optimize_remote_graph_forward_batch(
                 darray = job.darray,
                 var_copies = job.var_copies,
                 last_primals = last_primals,
+                strategic_period = get(
+                    subproblem_metadata,
+                    job.index,
+                    (strategic_period = "", scenario = ""),
+                ).strategic_period,
+                scenario = get(
+                    subproblem_metadata,
+                    job.index,
+                    (strategic_period = "", scenario = ""),
+                ).scenario,
             ) :
             (
                 index = job.index,
                 iteration = optimizer.current_iter + 1,
                 last_primals = last_primals,
+                strategic_period = get(
+                    subproblem_metadata,
+                    job.index,
+                    (strategic_period = "", scenario = ""),
+                ).strategic_period,
+                scenario = get(
+                    subproblem_metadata,
+                    job.index,
+                    (strategic_period = "", scenario = ""),
+                ).scenario,
             ),
         )
     end
@@ -223,19 +437,80 @@ function _optimize_remote_graph_forward_batch(
                 )
             end
 
-            push!(results, (job.index, feasible, objective, duals, t_solve))
+            simplex_iterations = JuMP.MOI.get(
+                JuMP.backend(lgraph),
+                Gurobi.ModelAttribute("IterCount"),
+            )
+            work_units = JuMP.MOI.get(
+                JuMP.backend(lgraph),
+                Gurobi.ModelAttribute("Work"),
+            )
+            solver_runtime = JuMP.MOI.get(
+                JuMP.backend(lgraph),
+                Gurobi.ModelAttribute("Runtime"),
+            )
+            objective_function = JuMP.objective_function(lgraph)
+            shed_sum = 0.0
+            shed_peak = 0.0
+            shed_nonzero = 0
+            shed_objective_contribution = 0.0
+            scenario_node = first(Plasmo.all_nodes(lgraph))
+            if haskey(scenario_node, :loadShed)
+                load_shed = scenario_node[:loadShed]
+                for key in keys(load_shed)
+                    variable = load_shed[key]
+                    value = JuMP.value(variable)
+                    shed_sum += value
+                    shed_peak = max(shed_peak, value)
+                    shed_nonzero += value > 1e-8
+                    shed_objective_contribution +=
+                        JuMP.linear_coefficient(objective_function, variable) * value
+                end
+            end
+            dual_l1 = is_MIP ? 0.0 : sum(abs, duals)
+            dual_inf = is_MIP || isempty(duals) ? 0.0 : maximum(abs, duals)
+
+            push!(
+                results,
+                (
+                    job.index,
+                    job.strategic_period,
+                    job.scenario,
+                    feasible,
+                    objective,
+                    duals,
+                    t_solve,
+                    simplex_iterations,
+                    work_units,
+                    solver_runtime,
+                    shed_sum,
+                    shed_peak,
+                    shed_nonzero,
+                    shed_objective_contribution,
+                    dual_l1,
+                    dual_inf,
+                ),
+            )
         end
 
         results
     end
 end
 
-function run_benders_by_worker!(optimizer; output = true, run_gc = false)
+function run_benders_by_worker!(
+    optimizer;
+    output = true,
+    run_gc = false,
+    subproblem_metadata = Dict{Int, NamedTuple}(),
+    generator_technology = Dict{String, String}(),
+)
     optimizer.is_MIP &&
         error("run_benders_by_worker! currently supports linear Benders models only")
 
     bounded_timings = NamedTuple[]
     optimizer.ext["bounded_iteration_timings"] = bounded_timings
+    optimizer.ext["bounded_subproblem_diagnostics"] = Any[]
+    previous_values = Dict{NTuple{5, String}, Float64}()
 
     worker_groups = Dict{Int, Vector{NamedTuple}}()
     for index in 2:length(optimizer.solve_order)
@@ -285,6 +560,17 @@ function run_benders_by_worker!(optimizer; output = true, run_gc = false)
         root_objective = JuMP.objective_value(root_object)
         lower_bound = root_objective
         PlasmoBenders._save_subproblem_objective!(optimizer, root_object)
+        master_rows, investment_cost, theta_value =
+            _benders_master_trajectory_snapshot(
+                root_object,
+                optimizer.ext["theta_vars"][root_object],
+                generator_technology,
+            )
+        append_benders_master_trajectory!(
+            root_iteration,
+            master_rows,
+            previous_values,
+        )
 
         for object in optimizer.solve_order_dict[root_object]
             comp_vars = optimizer.comp_vars[object]
@@ -304,9 +590,10 @@ function run_benders_by_worker!(optimizer; output = true, run_gc = false)
                     optimizer,
                     objects,
                     initialize_worker_cache = optimizer.current_iter == 0,
+                    subproblem_metadata = subproblem_metadata,
                 )
                 worker_wall_seconds = time() - worker_start
-                worker_solver_seconds = sum(result[5] for result in results)
+                worker_solver_seconds = sum(result[7] for result in results)
                 worker_timings[worker_id] = (
                     wall_seconds = worker_wall_seconds,
                     solver_seconds = worker_solver_seconds,
@@ -316,7 +603,24 @@ function run_benders_by_worker!(optimizer; output = true, run_gc = false)
                     ),
                 )
 
-                for (index, feasible, objective, duals, solve_time) in results
+                for (
+                    index,
+                    strategic_period,
+                    scenario,
+                    feasible,
+                    objective,
+                    duals,
+                    solve_time,
+                    simplex_iterations,
+                    work_units,
+                    solver_runtime,
+                    shed_sum,
+                    shed_peak,
+                    shed_nonzero,
+                    shed_objective_contribution,
+                    dual_l1,
+                    dual_inf,
+                ) in results
                     object = optimizer.solve_order[index]
 
                     optimizer.time_subproblem_solves += solve_time
@@ -326,9 +630,84 @@ function run_benders_by_worker!(optimizer; output = true, run_gc = false)
 
                     optimizer.dual_iters[object] = reshape(copy(duals), :, 1)
                     push!(optimizer.phis[object], objective)
+
+                    push!(
+                        get!(optimizer.ext, "bounded_subproblem_diagnostics", Any[]),
+                        (
+                            iteration = root_iteration,
+                            subproblem_index = index,
+                            strategic_period = strategic_period,
+                            scenario = scenario,
+                            feasible = feasible,
+                            objective = objective,
+                            solve_seconds = solve_time,
+                            solver_runtime = solver_runtime,
+                            simplex_iterations = simplex_iterations,
+                            work_units = work_units,
+                            load_shed_sum = shed_sum,
+                            load_shed_peak = shed_peak,
+                            load_shed_nonzero_variables = shed_nonzero,
+                            load_shed_objective_contribution =
+                                shed_objective_contribution,
+                            dual_l1 = dual_l1,
+                            dual_inf = dual_inf,
+                        ),
+                    )
                 end
             end
         end
+
+        diagnostic_rows = Any[]
+        for diagnostics in optimizer.ext["bounded_subproblem_diagnostics"]
+            diagnostics.iteration == root_iteration || continue
+            push!(
+                diagnostic_rows,
+                (
+                    diagnostics.iteration,
+                    diagnostics.subproblem_index,
+                    diagnostics.strategic_period,
+                    diagnostics.scenario,
+                    diagnostics.feasible,
+                    diagnostics.objective,
+                    diagnostics.solve_seconds,
+                    diagnostics.solver_runtime,
+                    diagnostics.simplex_iterations,
+                    diagnostics.work_units,
+                    diagnostics.load_shed_sum,
+                    diagnostics.load_shed_peak,
+                    diagnostics.load_shed_nonzero_variables,
+                    diagnostics.load_shed_objective_contribution,
+                    diagnostics.dual_l1,
+                    diagnostics.dual_inf,
+                ),
+            )
+        end
+        append_benders_live_rows!(
+            "subproblem_diagnostics.csv",
+            (
+                "iteration",
+                "subproblem_index",
+                "strategic_period",
+                "scenario",
+                "feasible",
+                "objective",
+                "solve_seconds",
+                "solver_runtime",
+                "simplex_iterations",
+                "work_units",
+                "load_shed_sum",
+                "load_shed_peak",
+                "load_shed_nonzero_variables",
+                "load_shed_objective_contribution",
+                "dual_l1",
+                "dual_inf",
+            ),
+            diagnostic_rows,
+        )
+        filter!(
+            diagnostics -> diagnostics.iteration != root_iteration,
+            optimizer.ext["bounded_subproblem_diagnostics"],
+        )
 
         worker_batch_wall_seconds = time() - worker_batch_start
         worker_solver_seconds = sum(
@@ -390,6 +769,27 @@ function run_benders_by_worker!(optimizer; output = true, run_gc = false)
             worker_overhead_seconds = worker_overhead_seconds,
             cut_seconds = cut_seconds,
             total_seconds = iteration_seconds,
+        )
+        append_benders_live_rows!(
+            "master_iteration_summary.csv",
+            (
+                "iteration",
+                "master_objective",
+                "investment_cost",
+                "theta_sum",
+                "lower_bound",
+                "upper_bound",
+                "best_upper_bound",
+            ),
+            [(
+                optimizer.current_iter,
+                root_objective,
+                investment_cost,
+                theta_value,
+                lower_bound,
+                upper_bound,
+                optimizer.best_upper_bound,
+            )],
         )
 
         if output

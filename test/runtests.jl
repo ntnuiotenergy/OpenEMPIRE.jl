@@ -9,6 +9,8 @@ using Random
 using Test
 using TimeStruct
 using YAML
+
+include("test_benders_logging.jl")
 # using Xpress
 
 include("test_excel.jl")

@@ -262,7 +262,22 @@ println("\n=== Running Benders ===")
 solve_start_clock = time()
 
 if parallelize_benders
-    OpenEMPIRE.run_benders_by_worker!(benders)
+    subproblem_metadata = Dict{Int, NamedTuple}(
+        index + 1 => (
+            strategic_period = string(sp),
+            scenario = string(scenario),
+        )
+        for (index, (sp, scenario, _)) in enumerate(scenario_nodes)
+    )
+    generator_technology = Dict(
+        generator => technology
+        for (technology, generator) in sets.GeneratorsOfTechnology
+    )
+    OpenEMPIRE.run_benders_by_worker!(
+        benders;
+        subproblem_metadata = subproblem_metadata,
+        generator_technology = generator_technology,
+    )
 else
     PlasmoBenders.run_algorithm!(benders)
 end
