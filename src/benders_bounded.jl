@@ -305,7 +305,7 @@ function _benders_load_shed_diagnostics(node)
     end
 
     variables = try
-        [load_shed[key] for key in keys(load_shed)]
+        [load_shed[index] for index in eachindex(load_shed)]
     catch error
         return (
             variable_count = missing,

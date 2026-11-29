@@ -83,23 +83,27 @@ end
 @testset "Load shedding diagnostics" begin
     graph = Plasmo.OptiGraph()
     node = Plasmo.add_node(graph)
-    nodes = ["node-a"]
-    times = [1, 2]
-    @variable(node, loadShed[nodes, times] >= 0)
+    nodes = ["node-a", "node-b"]
+    number_of_times = Dict("node-a" => 1, "node-b" => 2)
+    @variable(node, loadShed[n in nodes, t in 1:number_of_times[n]] >= 0)
     @constraint(node, loadShed["node-a", 1] == 2)
-    @constraint(node, loadShed["node-a", 2] == 0)
+    @constraint(node, loadShed["node-b", 1] == 0)
+    @constraint(node, loadShed["node-b", 2] == 0)
     @objective(
         node,
         Min,
-        7 * loadShed["node-a", 1] + 3 * loadShed["node-a", 2],
+        7 * loadShed["node-a", 1] +
+        3 * loadShed["node-b", 1] +
+        5 * loadShed["node-b", 2],
     )
     Plasmo.set_to_node_objectives(graph)
     JuMP.set_optimizer(graph, HiGHS.Optimizer)
     JuMP.optimize!(graph)
 
     @test !haskey(node, :loadShed)
+    @test node[:loadShed] isa JuMP.Containers.SparseAxisArray
     direct_variables = [
-        node[:loadShed][key] for key in keys(node[:loadShed])
+        node[:loadShed][index] for index in eachindex(node[:loadShed])
     ]
     direct_values = JuMP.value.(direct_variables)
     objective = JuMP.objective_function(node)
@@ -110,13 +114,40 @@ end
     )
     diagnostics = OpenEMPIRE._benders_load_shed_diagnostics(node)
 
-    @test diagnostics.variable_count == length(direct_variables) == 2
+    @test diagnostics.variable_count == length(direct_variables) == 3
     @test diagnostics.sum ≈ sum(direct_values)
     @test diagnostics.peak ≈ maximum(direct_values)
     @test diagnostics.nonzero_variables == count(value -> value > 1e-8, direct_values)
     @test diagnostics.nonzero_variables == 1
     @test diagnostics.objective_contribution ≈ direct_objective_contribution ≈ 14.0
     @test diagnostics.retrieval_error == ""
+
+    zero_graph = Plasmo.OptiGraph()
+    zero_node = Plasmo.add_node(zero_graph)
+    @variable(
+        zero_node,
+        loadShed[n in nodes, t in 1:number_of_times[n]] >= 0,
+    )
+    @objective(
+        zero_node,
+        Min,
+        sum(
+            loadShed[n, t]
+            for n in nodes
+            for t in 1:number_of_times[n]
+        ),
+    )
+    Plasmo.set_to_node_objectives(zero_graph)
+    JuMP.set_optimizer(zero_graph, HiGHS.Optimizer)
+    JuMP.optimize!(zero_graph)
+    zero_diagnostics =
+        OpenEMPIRE._benders_load_shed_diagnostics(zero_node)
+    @test zero_diagnostics.variable_count == 3
+    @test zero_diagnostics.sum == 0.0
+    @test zero_diagnostics.peak == 0.0
+    @test zero_diagnostics.nonzero_variables == 0
+    @test zero_diagnostics.objective_contribution == 0.0
+    @test zero_diagnostics.retrieval_error == ""
 
     missing_diagnostics =
         OpenEMPIRE._benders_load_shed_diagnostics(Plasmo.add_node(graph))
