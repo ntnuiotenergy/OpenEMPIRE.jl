@@ -231,7 +231,7 @@ warm_start = false
 benders_solver = optimizer_with_attributes(
     Gurobi.Optimizer,
     "Method" => 2,       # Barrier
-    "Presolve" => -1,    # Automatic presolve 
+    "Presolve" => 1,    # Conservative presolve 
     "Threads" => 1,      # Single-threaded
     "Seed" => 0          # Fixed default seed
 )
