@@ -290,6 +290,61 @@ function benders_subproblem_gurobi_log(log_dir, subproblem_index, iteration)
     return joinpath(sp_dir, "iter_$(lpad(iteration, 6, '0')).log")
 end
 
+function _benders_load_shed_diagnostics(node)
+    load_shed = try
+        node[:loadShed]
+    catch error
+        return (
+            variable_count = missing,
+            sum = missing,
+            peak = missing,
+            nonzero_variables = missing,
+            objective_contribution = missing,
+            retrieval_error = sprint(showerror, error),
+        )
+    end
+
+    variables = try
+        [load_shed[key] for key in keys(load_shed)]
+    catch error
+        return (
+            variable_count = missing,
+            sum = missing,
+            peak = missing,
+            nonzero_variables = missing,
+            objective_contribution = missing,
+            retrieval_error = sprint(showerror, error),
+        )
+    end
+
+    try
+        values = JuMP.value.(variables)
+        objective = JuMP.objective_function(node)
+        objective_contribution = sum(
+            JuMP.coefficient(objective, variable) * value
+            for (variable, value) in zip(variables, values);
+            init = 0.0,
+        )
+        return (
+            variable_count = length(variables),
+            sum = sum(values; init = 0.0),
+            peak = isempty(values) ? 0.0 : maximum(values),
+            nonzero_variables = count(value -> value > 1e-8, values),
+            objective_contribution = objective_contribution,
+            retrieval_error = "",
+        )
+    catch error
+        return (
+            variable_count = length(variables),
+            sum = missing,
+            peak = missing,
+            nonzero_variables = missing,
+            objective_contribution = missing,
+            retrieval_error = sprint(showerror, error),
+        )
+    end
+end
+
 function _bounded_worker_forward_state(job)
     state = get(_BOUNDED_WORKER_FORWARD_CACHE, job.index, nothing)
     if state === nothing
@@ -444,24 +499,8 @@ function _optimize_remote_graph_forward_batch(
                 JuMP.backend(lgraph),
                 Gurobi.ModelAttribute("Runtime"),
             )
-            objective_function = JuMP.objective_function(lgraph)
-            shed_sum = 0.0
-            shed_peak = 0.0
-            shed_nonzero = 0
-            shed_objective_contribution = 0.0
             scenario_node = first(Plasmo.all_nodes(lgraph))
-            if haskey(scenario_node, :loadShed)
-                load_shed = scenario_node[:loadShed]
-                for key in keys(load_shed)
-                    variable = load_shed[key]
-                    value = JuMP.value(variable)
-                    shed_sum += value
-                    shed_peak = max(shed_peak, value)
-                    shed_nonzero += value > 1e-8
-                    shed_objective_contribution +=
-                        JuMP.coefficient(objective_function, variable) * value
-                end
-            end
+            shed_diagnostics = _benders_load_shed_diagnostics(scenario_node)
             dual_l1 = is_MIP ? 0.0 : sum(abs, duals)
             dual_inf = is_MIP || isempty(duals) ? 0.0 : maximum(abs, duals)
 
@@ -478,10 +517,12 @@ function _optimize_remote_graph_forward_batch(
                     simplex_iterations,
                     work_units,
                     solver_runtime,
-                    shed_sum,
-                    shed_peak,
-                    shed_nonzero,
-                    shed_objective_contribution,
+                    shed_diagnostics.variable_count,
+                    shed_diagnostics.sum,
+                    shed_diagnostics.peak,
+                    shed_diagnostics.nonzero_variables,
+                    shed_diagnostics.objective_contribution,
+                    shed_diagnostics.retrieval_error,
                     dual_l1,
                     dual_inf,
                 ),
@@ -609,10 +650,12 @@ function run_benders_by_worker!(
                     simplex_iterations,
                     work_units,
                     solver_runtime,
+                    shed_variable_count,
                     shed_sum,
                     shed_peak,
                     shed_nonzero,
                     shed_objective_contribution,
+                    shed_retrieval_error,
                     dual_l1,
                     dual_inf,
                 ) in results
@@ -639,11 +682,13 @@ function run_benders_by_worker!(
                             solver_runtime = solver_runtime,
                             simplex_iterations = simplex_iterations,
                             work_units = work_units,
+                            load_shed_variable_count = shed_variable_count,
                             load_shed_sum = shed_sum,
                             load_shed_peak = shed_peak,
                             load_shed_nonzero_variables = shed_nonzero,
                             load_shed_objective_contribution =
                                 shed_objective_contribution,
+                            load_shed_retrieval_error = shed_retrieval_error,
                             dual_l1 = dual_l1,
                             dual_inf = dual_inf,
                         ),
@@ -668,10 +713,12 @@ function run_benders_by_worker!(
                     diagnostics.solver_runtime,
                     diagnostics.simplex_iterations,
                     diagnostics.work_units,
+                    diagnostics.load_shed_variable_count,
                     diagnostics.load_shed_sum,
                     diagnostics.load_shed_peak,
                     diagnostics.load_shed_nonzero_variables,
                     diagnostics.load_shed_objective_contribution,
+                    diagnostics.load_shed_retrieval_error,
                     diagnostics.dual_l1,
                     diagnostics.dual_inf,
                 ),
@@ -690,10 +737,12 @@ function run_benders_by_worker!(
                 "solver_runtime",
                 "simplex_iterations",
                 "work_units",
+                "load_shed_variable_count",
                 "load_shed_sum",
                 "load_shed_peak",
                 "load_shed_nonzero_variables",
                 "load_shed_objective_contribution",
+                "load_shed_retrieval_error",
                 "dual_l1",
                 "dual_inf",
             ),

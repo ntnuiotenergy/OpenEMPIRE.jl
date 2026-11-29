@@ -80,6 +80,54 @@ using Plasmo
     end
 end
 
+@testset "Load shedding diagnostics" begin
+    graph = Plasmo.OptiGraph()
+    node = Plasmo.add_node(graph)
+    nodes = ["node-a"]
+    times = [1, 2]
+    @variable(node, loadShed[nodes, times] >= 0)
+    @constraint(node, loadShed["node-a", 1] == 2)
+    @constraint(node, loadShed["node-a", 2] == 0)
+    @objective(
+        node,
+        Min,
+        7 * loadShed["node-a", 1] + 3 * loadShed["node-a", 2],
+    )
+    Plasmo.set_to_node_objectives(graph)
+    JuMP.set_optimizer(graph, HiGHS.Optimizer)
+    JuMP.optimize!(graph)
+
+    @test !haskey(node, :loadShed)
+    direct_variables = [
+        node[:loadShed][key] for key in keys(node[:loadShed])
+    ]
+    direct_values = JuMP.value.(direct_variables)
+    objective = JuMP.objective_function(node)
+    direct_objective_contribution = sum(
+        JuMP.coefficient(objective, variable) * value
+        for (variable, value) in zip(direct_variables, direct_values);
+        init = 0.0,
+    )
+    diagnostics = OpenEMPIRE._benders_load_shed_diagnostics(node)
+
+    @test diagnostics.variable_count == length(direct_variables) == 2
+    @test diagnostics.sum ≈ sum(direct_values)
+    @test diagnostics.peak ≈ maximum(direct_values)
+    @test diagnostics.nonzero_variables == count(value -> value > 1e-8, direct_values)
+    @test diagnostics.nonzero_variables == 1
+    @test diagnostics.objective_contribution ≈ direct_objective_contribution ≈ 14.0
+    @test diagnostics.retrieval_error == ""
+
+    missing_diagnostics =
+        OpenEMPIRE._benders_load_shed_diagnostics(Plasmo.add_node(graph))
+    @test ismissing(missing_diagnostics.variable_count)
+    @test ismissing(missing_diagnostics.sum)
+    @test ismissing(missing_diagnostics.peak)
+    @test ismissing(missing_diagnostics.nonzero_variables)
+    @test ismissing(missing_diagnostics.objective_contribution)
+    @test !isempty(missing_diagnostics.retrieval_error)
+end
+
 @testset "Remote Benders master snapshot" begin
             graph = Plasmo.RemoteOptiGraph(name = :logging_test, worker = myid())
             master = Plasmo.add_node(graph)
