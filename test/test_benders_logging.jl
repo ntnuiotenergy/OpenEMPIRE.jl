@@ -1,4 +1,7 @@
+using Distributed
+using HiGHS
 using JuMP
+using Plasmo
 
 @testset "Benders live logging" begin
     model = JuMP.Model()
@@ -75,4 +78,124 @@ using JuMP
             ENV["OPENEMPIRE_LIVE_LOG_DIR"] = previous_log_dir
         end
     end
+end
+
+@testset "Remote Benders master snapshot" begin
+            graph = Plasmo.RemoteOptiGraph(name = :logging_test, worker = myid())
+            master = Plasmo.add_node(graph)
+            Plasmo.set_name(master, :master)
+
+            nodes = ["node-a"]
+            generators = ["wind-a"]
+            storages = ["battery-a"]
+            periods = [2030]
+            hubs = ["hub-a"]
+
+            @variable(
+                master,
+                genInvCap[nodes, generators, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                genInstalledCap[nodes, generators, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                transmissionInvCap[nodes, nodes, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                transmissionInstalledCap[nodes, nodes, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                offshoreConvInvCap[hubs, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                offshoreConvInstalledCap[hubs, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                storPWInvCap[nodes, storages, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                storPWInstalledCap[nodes, storages, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                storENInvCap[nodes, storages, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+            @variable(
+                master,
+                storENInstalledCap[nodes, storages, periods] >= 0;
+                container = OpenEMPIRE.BendersIndexedVarArray,
+            )
+
+            OpenEMPIRE.unsafe_insertvar!(genInvCap, "node-a", "wind-a", 2030)
+            OpenEMPIRE.unsafe_insertvar!(genInstalledCap, "node-a", "wind-a", 2030)
+            OpenEMPIRE.unsafe_insertvar!(transmissionInvCap, "node-a", "node-a", 2030)
+            OpenEMPIRE.unsafe_insertvar!(
+                transmissionInstalledCap,
+                "node-a",
+                "node-a",
+                2030,
+            )
+            OpenEMPIRE.unsafe_insertvar!(offshoreConvInvCap, "hub-a", 2030)
+            OpenEMPIRE.unsafe_insertvar!(offshoreConvInstalledCap, "hub-a", 2030)
+            OpenEMPIRE.unsafe_insertvar!(
+                storPWInvCap,
+                "node-a",
+                "battery-a",
+                2030,
+            )
+            OpenEMPIRE.unsafe_insertvar!(
+                storPWInstalledCap,
+                "node-a",
+                "battery-a",
+                2030,
+            )
+            OpenEMPIRE.unsafe_insertvar!(
+                storENInvCap,
+                "node-a",
+                "battery-a",
+                2030,
+            )
+            OpenEMPIRE.unsafe_insertvar!(
+                storENInstalledCap,
+                "node-a",
+                "battery-a",
+                2030,
+            )
+
+            @constraint(master, genInvCap["node-a", "wind-a", 2030] >= 5)
+            @objective(master, Min, 10 * genInvCap["node-a", "wind-a", 2030])
+            Plasmo.set_to_node_objectives(graph)
+            JuMP.set_optimizer(graph, HiGHS.Optimizer)
+            JuMP.optimize!(graph)
+
+            rows, investment_cost, theta_value =
+                OpenEMPIRE._benders_master_trajectory_snapshot(
+                    graph,
+                    Plasmo.RemoteVariableRef[],
+                    Dict("wind-a" => "wind"),
+                )
+            generator_row = only(filter(row -> row.variable == "genInvCap", rows))
+
+            @test length(rows) == 10
+            @test generator_row.value ≈ 5.0
+            @test generator_row.objective_coefficient ≈ 10.0
+            @test generator_row.objective_contribution ≈ 50.0
+            @test investment_cost ≈ 50.0
+            @test theta_value == 0.0
 end

@@ -115,9 +115,8 @@ function _benders_container_key_tuple(key)
     return index isa Tuple ? index : (index,)
 end
 
-function _benders_collect_master_variable_rows(
+function _benders_collect_master_variable_refs(
     master_node,
-    theta_vars,
     generator_technology,
 )
     specifications = (
@@ -133,18 +132,15 @@ function _benders_collect_master_variable_rows(
         (:storENInstalledCap, "installed_capacity", "storage", "energy"),
     )
     objective = JuMP.objective_function(master_node)
+    variables = Plasmo.RemoteVariableRef[]
     rows = NamedTuple[]
-    investment_cost = 0.0
 
     for (container_name, decision_type, asset_type, capacity_type) in specifications
         container = master_node[container_name]
         for key in keys(container)
             indices = _benders_container_key_tuple(key)
             variable = container[key]
-            value = JuMP.value(variable)
-            coefficient = JuMP.linear_coefficient(objective, variable)
-            contribution = decision_type == "investment" ? coefficient * value : 0.0
-            investment_cost += contribution
+            coefficient = JuMP.coefficient(objective, variable)
 
             location, asset_id, technology = if asset_type == "generator"
                 (string(indices[1]), string(indices[2]),
@@ -169,16 +165,14 @@ function _benders_collect_master_variable_rows(
                     location = location,
                     technology = technology,
                     asset_id = asset_id,
-                    value = value,
                     objective_coefficient = coefficient,
-                    objective_contribution = contribution,
                 ),
             )
+            push!(variables, variable)
         end
     end
 
-    theta_value = sum(JuMP.value(theta) for theta in theta_vars)
-    return rows, investment_cost, theta_value
+    return variables, rows
 end
 
 function _benders_master_trajectory_snapshot(
@@ -187,31 +181,33 @@ function _benders_master_trajectory_snapshot(
     generator_technology,
 )
     master_node = root_object[:master]
-    proxy_node = Plasmo._convert_remote_to_proxy(root_object, master_node)
-    proxy_theta_vars = Plasmo._convert_remote_to_proxy(root_object, theta_vars)
-    worker = root_object.worker
-    darray = root_object.graph
-    remote_fetch = getfield(Main.Distributed, :remotecall_fetch)
-
-    return remote_fetch(
-        worker,
-        darray,
-        proxy_node,
-        proxy_theta_vars,
+    variables, rows = _benders_collect_master_variable_refs(
+        master_node,
         generator_technology,
-    ) do worker_darray, worker_node, worker_theta_vars, worker_generator_technology
-        local_graph = Plasmo.local_graph(worker_darray)
-        local_node = Plasmo._convert_proxy_to_local(local_graph, worker_node)
-        local_theta_vars = Plasmo._convert_proxy_to_local(
-            local_graph,
-            worker_theta_vars,
-        )
-        _benders_collect_master_variable_rows(
-            local_node,
-            local_theta_vars,
-            worker_generator_technology,
+    )
+    isempty(variables) &&
+        error("Master trajectory snapshot found no investment or capacity variables")
+
+    all_variables = vcat(variables, theta_vars)
+    values = PlasmoBenders._get_variable_values(root_object, all_variables)
+    variable_count = length(variables)
+
+    investment_cost = 0.0
+    for index in eachindex(rows)
+        row = rows[index]
+        value = values[index]
+        contribution =
+            row.decision_type == "investment" ?
+            row.objective_coefficient * value : 0.0
+        investment_cost += contribution
+        rows[index] = merge(
+            row,
+            (value = value, objective_contribution = contribution),
         )
     end
+
+    theta_value = sum(@view values[(variable_count + 1):end]; init = 0.0)
+    return rows, investment_cost, theta_value
 end
 
 function append_benders_master_trajectory!(
@@ -463,7 +459,7 @@ function _optimize_remote_graph_forward_batch(
                     shed_peak = max(shed_peak, value)
                     shed_nonzero += value > 1e-8
                     shed_objective_contribution +=
-                        JuMP.linear_coefficient(objective_function, variable) * value
+                        JuMP.coefficient(objective_function, variable) * value
                 end
             end
             dual_l1 = is_MIP ? 0.0 : sum(abs, duals)
