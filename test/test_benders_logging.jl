@@ -81,38 +81,59 @@ using Plasmo
 end
 
 @testset "Load shedding diagnostics" begin
-    graph = Plasmo.OptiGraph()
-    node = Plasmo.add_node(graph)
+    graph = Plasmo.RemoteOptiGraph(name = :shed_logging_test, worker = myid())
+    remote_node = Plasmo.add_node(graph)
     nodes = ["node-a", "node-b"]
     number_of_times = Dict("node-a" => 1, "node-b" => 2)
-    @variable(node, loadShed[n in nodes, t in 1:number_of_times[n]] >= 0)
-    @constraint(node, loadShed["node-a", 1] == 2)
-    @constraint(node, loadShed["node-b", 1] == 0)
-    @constraint(node, loadShed["node-b", 2] == 0)
+    @variable(
+        remote_node,
+        loadShed[n in nodes, t in 1:number_of_times[n]] >= 0,
+    )
+    @constraint(remote_node, loadShed["node-a", 1] == 2)
+    @constraint(remote_node, loadShed["node-b", 1] == 0)
+    @constraint(remote_node, loadShed["node-b", 2] == 0)
     @objective(
-        node,
+        remote_node,
         Min,
         7 * loadShed["node-a", 1] +
         3 * loadShed["node-b", 1] +
         5 * loadShed["node-b", 2],
     )
     Plasmo.set_to_node_objectives(graph)
-    JuMP.set_optimizer(graph, HiGHS.Optimizer)
-    JuMP.optimize!(graph)
-
+    lgraph = Plasmo.local_graph(graph.graph)
+    node = first(Plasmo.all_nodes(lgraph))
     @test !haskey(node, :loadShed)
     @test node[:loadShed] isa JuMP.Containers.SparseAxisArray
-    direct_variables = [
+    remote_variables = [
         node[:loadShed][index] for index in eachindex(node[:loadShed])
     ]
+    direct_variables = [
+        Plasmo._convert_proxy_to_local(
+            lgraph,
+            Plasmo._convert_remote_to_proxy(
+                variable.node.remote_graph,
+                variable,
+            ),
+        ) for variable in remote_variables
+    ]
+    JuMP.set_objective_sense(lgraph, JuMP.MOI.MIN_SENSE)
+    JuMP.set_objective_function(
+        lgraph,
+        7 * direct_variables[1] +
+        3 * direct_variables[2] +
+        5 * direct_variables[3],
+    )
+    JuMP.set_optimizer(lgraph, HiGHS.Optimizer)
+    JuMP.optimize!(lgraph)
+
     direct_values = JuMP.value.(direct_variables)
-    objective = JuMP.objective_function(node)
+    objective = JuMP.objective_function(lgraph)
     direct_objective_contribution = sum(
         JuMP.coefficient(objective, variable) * value
         for (variable, value) in zip(direct_variables, direct_values);
         init = 0.0,
     )
-    diagnostics = OpenEMPIRE._benders_load_shed_diagnostics(node)
+    diagnostics = OpenEMPIRE._benders_load_shed_diagnostics(lgraph, node)
 
     @test diagnostics.variable_count == length(direct_variables) == 3
     @test diagnostics.sum ≈ sum(direct_values)
@@ -121,6 +142,18 @@ end
     @test diagnostics.nonzero_variables == 1
     @test diagnostics.objective_contribution ≈ direct_objective_contribution ≈ 14.0
     @test diagnostics.retrieval_error == ""
+    @test diagnostics.objective_error == ""
+
+    failed_contribution, objective_error =
+        OpenEMPIRE._benders_load_shed_objective_contribution(
+            objective,
+            remote_variables,
+            direct_values,
+        )
+    @test ismissing(failed_contribution)
+    @test occursin("RemoteVariableRef", objective_error)
+    @test diagnostics.sum ≈ sum(direct_values)
+    @test diagnostics.nonzero_variables == 1
 
     zero_graph = Plasmo.OptiGraph()
     zero_node = Plasmo.add_node(zero_graph)
@@ -141,7 +174,7 @@ end
     JuMP.set_optimizer(zero_graph, HiGHS.Optimizer)
     JuMP.optimize!(zero_graph)
     zero_diagnostics =
-        OpenEMPIRE._benders_load_shed_diagnostics(zero_node)
+        OpenEMPIRE._benders_load_shed_diagnostics(zero_graph, zero_node)
     @test zero_diagnostics.variable_count == 3
     @test zero_diagnostics.sum == 0.0
     @test zero_diagnostics.peak == 0.0
@@ -149,14 +182,17 @@ end
     @test zero_diagnostics.objective_contribution == 0.0
     @test zero_diagnostics.retrieval_error == ""
 
+    empty_graph = Plasmo.OptiGraph()
+    empty_node = Plasmo.add_node(empty_graph)
     missing_diagnostics =
-        OpenEMPIRE._benders_load_shed_diagnostics(Plasmo.add_node(graph))
+        OpenEMPIRE._benders_load_shed_diagnostics(empty_graph, empty_node)
     @test ismissing(missing_diagnostics.variable_count)
     @test ismissing(missing_diagnostics.sum)
     @test ismissing(missing_diagnostics.peak)
     @test ismissing(missing_diagnostics.nonzero_variables)
     @test ismissing(missing_diagnostics.objective_contribution)
     @test !isempty(missing_diagnostics.retrieval_error)
+    @test !isempty(missing_diagnostics.objective_error)
 end
 
 @testset "Remote Benders master snapshot" begin

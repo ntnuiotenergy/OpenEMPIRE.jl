@@ -290,7 +290,33 @@ function benders_subproblem_gurobi_log(log_dir, subproblem_index, iteration)
     return joinpath(sp_dir, "iter_$(lpad(iteration, 6, '0')).log")
 end
 
-function _benders_load_shed_diagnostics(node)
+function _benders_local_variable(lgraph, variable)
+    if variable isa Plasmo.RemoteVariableRef
+        proxy = Plasmo._convert_remote_to_proxy(
+            variable.node.remote_graph,
+            variable,
+        )
+        return Plasmo._convert_proxy_to_local(lgraph, proxy)
+    elseif variable isa Plasmo.ProxyVariableRef
+        return Plasmo._convert_proxy_to_local(lgraph, variable)
+    end
+    return variable
+end
+
+function _benders_load_shed_objective_contribution(objective, variables, values)
+    try
+        contribution = sum(
+            JuMP.coefficient(objective, variable) * value
+            for (variable, value) in zip(variables, values);
+            init = 0.0,
+        )
+        return contribution, ""
+    catch error
+        return missing, sprint(showerror, error)
+    end
+end
+
+function _benders_load_shed_diagnostics(lgraph, node)
     load_shed = try
         node[:loadShed]
     catch error
@@ -301,10 +327,11 @@ function _benders_load_shed_diagnostics(node)
             nonzero_variables = missing,
             objective_contribution = missing,
             retrieval_error = sprint(showerror, error),
+            objective_error = "not calculated because loadShed retrieval failed",
         )
     end
 
-    variables = try
+    remote_variables = try
         [load_shed[index] for index in eachindex(load_shed)]
     catch error
         return (
@@ -314,35 +341,55 @@ function _benders_load_shed_diagnostics(node)
             nonzero_variables = missing,
             objective_contribution = missing,
             retrieval_error = sprint(showerror, error),
+            objective_error = "not calculated because loadShed retrieval failed",
         )
     end
 
-    try
-        values = JuMP.value.(variables)
-        objective = JuMP.objective_function(node)
-        objective_contribution = sum(
-            JuMP.coefficient(objective, variable) * value
-            for (variable, value) in zip(variables, values);
-            init = 0.0,
-        )
-        return (
-            variable_count = length(variables),
-            sum = sum(values; init = 0.0),
-            peak = isempty(values) ? 0.0 : maximum(values),
-            nonzero_variables = count(value -> value > 1e-8, values),
-            objective_contribution = objective_contribution,
-            retrieval_error = "",
-        )
+    variable_count = length(remote_variables)
+    local_variables = try
+        [_benders_local_variable(lgraph, variable) for variable in remote_variables]
     catch error
         return (
-            variable_count = length(variables),
+            variable_count = variable_count,
             sum = missing,
             peak = missing,
             nonzero_variables = missing,
             objective_contribution = missing,
             retrieval_error = sprint(showerror, error),
+            objective_error = "not calculated because local variable conversion failed",
         )
     end
+
+    values = try
+        JuMP.value.(local_variables)
+    catch error
+        return (
+            variable_count = variable_count,
+            sum = missing,
+            peak = missing,
+            nonzero_variables = missing,
+            objective_contribution = missing,
+            retrieval_error = sprint(showerror, error),
+            objective_error = "not calculated because loadShed values could not be retrieved",
+        )
+    end
+
+    objective_contribution, objective_error =
+        _benders_load_shed_objective_contribution(
+            JuMP.objective_function(lgraph),
+            local_variables,
+            values,
+        )
+
+    return (
+        variable_count = variable_count,
+        sum = sum(values; init = 0.0),
+        peak = isempty(values) ? 0.0 : maximum(values),
+        nonzero_variables = count(value -> value > 1e-8, values),
+        objective_contribution = objective_contribution,
+        retrieval_error = "",
+        objective_error = objective_error,
+    )
 end
 
 function _bounded_worker_forward_state(job)
@@ -500,7 +547,8 @@ function _optimize_remote_graph_forward_batch(
                 Gurobi.ModelAttribute("Runtime"),
             )
             scenario_node = first(Plasmo.all_nodes(lgraph))
-            shed_diagnostics = _benders_load_shed_diagnostics(scenario_node)
+            shed_diagnostics =
+                _benders_load_shed_diagnostics(lgraph, scenario_node)
             dual_l1 = is_MIP ? 0.0 : sum(abs, duals)
             dual_inf = is_MIP || isempty(duals) ? 0.0 : maximum(abs, duals)
 
@@ -523,6 +571,7 @@ function _optimize_remote_graph_forward_batch(
                     shed_diagnostics.nonzero_variables,
                     shed_diagnostics.objective_contribution,
                     shed_diagnostics.retrieval_error,
+                    shed_diagnostics.objective_error,
                     dual_l1,
                     dual_inf,
                 ),
@@ -656,6 +705,7 @@ function run_benders_by_worker!(
                     shed_nonzero,
                     shed_objective_contribution,
                     shed_retrieval_error,
+                    shed_objective_error,
                     dual_l1,
                     dual_inf,
                 ) in results
@@ -689,6 +739,7 @@ function run_benders_by_worker!(
                             load_shed_objective_contribution =
                                 shed_objective_contribution,
                             load_shed_retrieval_error = shed_retrieval_error,
+                            load_shed_objective_error = shed_objective_error,
                             dual_l1 = dual_l1,
                             dual_inf = dual_inf,
                         ),
@@ -719,6 +770,7 @@ function run_benders_by_worker!(
                     diagnostics.load_shed_nonzero_variables,
                     diagnostics.load_shed_objective_contribution,
                     diagnostics.load_shed_retrieval_error,
+                    diagnostics.load_shed_objective_error,
                     diagnostics.dual_l1,
                     diagnostics.dual_inf,
                 ),
@@ -743,6 +795,7 @@ function run_benders_by_worker!(
                 "load_shed_nonzero_variables",
                 "load_shed_objective_contribution",
                 "load_shed_retrieval_error",
+                "load_shed_objective_error",
                 "dual_l1",
                 "dual_inf",
             ),
