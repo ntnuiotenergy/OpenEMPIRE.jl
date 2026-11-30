@@ -175,21 +175,103 @@ function _benders_collect_master_variable_refs(
     return variables, rows
 end
 
+function _benders_master_variable_values(root_object, variables, context)
+    values = try
+        PlasmoBenders._get_variable_values(root_object, variables)
+    catch err
+        if err isa Distributed.RemoteException
+            throw(
+                ErrorException(
+                    "$context failed on the remote master: " *
+                    sprint(showerror, err),
+                ),
+            )
+        end
+        rethrow()
+    end
+    values isa Distributed.RemoteException &&
+        error(
+            "$context returned a remote failure: " *
+            sprint(showerror, values),
+        )
+    values isa AbstractVector ||
+        error("$context returned values of type $(typeof(values))")
+    length(values) == length(variables) ||
+        error(
+            "$context returned $(length(values)) values for " *
+            "$(length(variables)) variables",
+        )
+    return values
+end
+
+function _benders_master_solution_snapshot(root_object, iteration)
+    variables = JuMP.all_variables(root_object)
+    values = _benders_master_variable_values(
+        root_object,
+        variables,
+        "Master solution snapshot",
+    )
+    return (
+        iteration = iteration,
+        values = Dict{Any, Float64}(
+            variable => value for (variable, value) in zip(variables, values)
+        ),
+    )
+end
+
+function _benders_snapshot_values(snapshot, variables, iteration, context)
+    snapshot.iteration == iteration ||
+        error("$context snapshot does not match iteration $iteration")
+    values = Float64[]
+    for variable in variables
+        haskey(snapshot.values, variable) ||
+            error("$context variable $variable is missing from the saved master solution")
+        push!(values, snapshot.values[variable])
+    end
+    return values
+end
+
 function _benders_master_trajectory_snapshot(
     root_object,
     theta_vars,
-    generator_technology,
+    generator_technology;
+    solution_snapshot = nothing,
+    iteration = nothing,
+    master_variables = nothing,
+    master_rows = nothing,
 )
-    master_node = root_object[:master]
-    variables, rows = _benders_collect_master_variable_refs(
-        master_node,
-        generator_technology,
-    )
+    if master_variables === nothing && master_rows === nothing
+        master_node = root_object[:master]
+        variables, rows = _benders_collect_master_variable_refs(
+            master_node,
+            generator_technology,
+        )
+    elseif master_variables !== nothing && master_rows !== nothing
+        variables = master_variables
+        rows = copy(master_rows)
+    else
+        error("Master trajectory variables and metadata must be provided together")
+    end
     isempty(variables) &&
         error("Master trajectory snapshot found no investment or capacity variables")
 
     all_variables = vcat(variables, theta_vars)
-    values = PlasmoBenders._get_variable_values(root_object, all_variables)
+    values = if solution_snapshot === nothing
+        _benders_master_variable_values(
+            root_object,
+            all_variables,
+            "Master trajectory snapshot",
+        )
+    else
+        iteration === nothing &&
+            error("An iteration is required when using a saved master solution")
+        _benders_snapshot_values(
+            solution_snapshot,
+            all_variables,
+            iteration,
+            "Master trajectory snapshot",
+        )
+    end
     variable_count = length(variables)
 
     investment_cost = 0.0
@@ -492,20 +574,11 @@ function _benders_regularize_pass!(optimizer, root_object, rhs)
 
         optimizer.last_solutions[root_object] =
             PlasmoBenders._get_object_last_solutions(root_object)
-        if haskey(optimizer.ext, "energy_adequacy")
-            adequacy_data = optimizer.ext["energy_adequacy"]
-            adequacy_variables = vcat(
-                adequacy_data.capacity_variables,
-                adequacy_data.auxiliary_variables,
+        optimizer.ext["openempire_master_solution_snapshot"] =
+            _benders_master_solution_snapshot(
+                root_object,
+                optimizer.current_iter + 1,
             )
-            optimizer.ext["openempire_energy_adequacy_values"] = (
-                iteration = optimizer.current_iter + 1,
-                values = PlasmoBenders._get_variable_values(
-                    root_object,
-                    adequacy_variables,
-                ),
-            )
-        end
     finally
         _benders_restore_regularization_state!(
             root_object,
@@ -758,20 +831,25 @@ function append_benders_energy_adequacy_diagnostics!(
     root_object = optimizer.solve_order[1]
     data = optimizer.ext["energy_adequacy"]
     all_variables = vcat(data.capacity_variables, data.auxiliary_variables)
-    saved_values = get(
+    solution_snapshot = get(
         optimizer.ext,
-        "openempire_energy_adequacy_values",
+        "openempire_master_solution_snapshot",
         nothing,
     )
-    values = if regularization_enabled && saved_values !== nothing
-        saved_values.iteration == iteration ||
-            error("Saved energy-adequacy values do not match the current iteration")
-        saved_values.values
+    values = if regularization_enabled && solution_snapshot !== nothing
+        _benders_snapshot_values(
+            solution_snapshot,
+            all_variables,
+            iteration,
+            "Energy-adequacy diagnostics",
+        )
     else
-        PlasmoBenders._get_variable_values(root_object, all_variables)
+        _benders_master_variable_values(
+            root_object,
+            all_variables,
+            "Energy-adequacy diagnostics",
+        )
     end
-    length(values) == length(all_variables) ||
-        error("Energy-adequacy diagnostic value count does not match its variables")
 
     capacity_count = length(data.capacity_variables)
     rows = Any[]
@@ -1168,6 +1246,11 @@ function run_benders_by_worker!(
                 "expected=$expected_master_rows actual=$master_rows_before_solve",
             )
         end
+        master_trajectory_variables, master_trajectory_rows =
+            _benders_collect_master_variable_refs(
+                root_object[:master],
+                generator_technology,
+            )
         JuMP.set_optimizer_attribute(
             root_object,
             "LogToConsole",
@@ -1221,11 +1304,29 @@ function run_benders_by_worker!(
             regularization_enabled,
         )
 
+        master_solution_snapshot = if regularization_enabled
+            snapshot = get(
+                optimizer.ext,
+                "openempire_master_solution_snapshot",
+                nothing,
+            )
+            snapshot === nothing &&
+                error("Regularized master solution snapshot was not captured")
+            snapshot.iteration == root_iteration ||
+                error("Saved master solution does not match the current iteration")
+            snapshot
+        else
+            nothing
+        end
         master_rows, investment_cost, theta_value =
             _benders_master_trajectory_snapshot(
                 root_object,
                 optimizer.ext["theta_vars"][root_object],
-                generator_technology,
+                generator_technology;
+                solution_snapshot = master_solution_snapshot,
+                iteration = root_iteration,
+                master_variables = master_trajectory_variables,
+                master_rows = master_trajectory_rows,
             )
         append_benders_master_trajectory!(
             root_iteration,

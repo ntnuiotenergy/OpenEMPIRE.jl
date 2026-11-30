@@ -435,12 +435,17 @@ end
                 lower_bound,
             )
             data = fixture.energy_adequacy
+            solution_snapshot =
+                optimizer.ext["openempire_master_solution_snapshot"]
+            adequacy_variables = vcat(
+                data.capacity_variables,
+                data.auxiliary_variables,
+            )
             saved_values =
-                optimizer.ext["openempire_energy_adequacy_values"].values
+                [solution_snapshot.values[variable] for variable in adequacy_variables]
             @test pass.cap_removed
             @test length(saved_values) ==
-                  length(data.capacity_variables) +
-                  length(data.auxiliary_variables)
+                  length(adequacy_variables)
 
             rows = OpenEMPIRE.append_benders_energy_adequacy_diagnostics!(
                 optimizer,
@@ -817,13 +822,17 @@ end
             @objective(master, Min, 10 * genInvCap["node-a", "wind-a", 2030])
             Plasmo.set_to_node_objectives(graph)
             JuMP.set_optimizer(graph, HiGHS.Optimizer)
-            JuMP.optimize!(graph)
+            OpenEMPIRE._benders_optimize_master!(graph)
 
+            solution_snapshot =
+                OpenEMPIRE._benders_master_solution_snapshot(graph, 1)
             rows, investment_cost, theta_value =
                 OpenEMPIRE._benders_master_trajectory_snapshot(
                     graph,
                     Plasmo.RemoteVariableRef[],
-                    Dict("wind-a" => "wind"),
+                    Dict("wind-a" => "wind");
+                    solution_snapshot = solution_snapshot,
+                    iteration = 1,
                 )
             generator_row = only(filter(row -> row.variable == "genInvCap", rows))
 
