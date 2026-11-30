@@ -524,8 +524,12 @@ end
 
     @linkconstraint(graph, _reg_con, original_objective <= 5.0)
     cap_constraint = graph[:_reg_con]
-    @objective(graph, Min, 0.0 * investment)
-    JuMP.optimize!(graph)
+    zero_objective = 0.0 * investment
+    OpenEMPIRE._benders_optimize_master!(
+        graph;
+        objective = zero_objective,
+        sense = JuMP.MOI.MIN_SENSE,
+    )
     @test JuMP.termination_status(graph) == JuMP.MOI.OPTIMAL
 
     OpenEMPIRE._benders_restore_regularization_state!(

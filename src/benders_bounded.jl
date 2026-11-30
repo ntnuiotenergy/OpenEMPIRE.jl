@@ -304,6 +304,43 @@ function _benders_regularization_row_count(root_object)
     )
 end
 
+function _benders_optimize_master!(
+    root_object;
+    objective = nothing,
+    sense = JuMP.MOI.MIN_SENSE,
+)
+    if root_object isa Plasmo.RemoteOptiGraph
+        objective_proxy = objective === nothing ?
+            nothing :
+            Plasmo._convert_remote_to_proxy(root_object, objective)
+        return Distributed.remotecall_fetch(
+            root_object.worker,
+            root_object.graph,
+            objective_proxy,
+            sense,
+        ) do darray, proxied_objective, objective_sense
+            local_graph = Plasmo.local_graph(darray)
+            if proxied_objective !== nothing
+                local_objective = Plasmo._convert_proxy_to_local(
+                    local_graph,
+                    proxied_objective,
+                )
+                JuMP.set_objective(
+                    local_graph,
+                    objective_sense,
+                    local_objective,
+                )
+            end
+            JuMP.optimize!(local_graph)
+        end
+    end
+
+    if objective !== nothing
+        JuMP.set_objective(root_object, sense, objective)
+    end
+    return JuMP.optimize!(root_object)
+end
+
 function _benders_restore_regularization_state!(
     root_object,
     original_objective,
@@ -417,9 +454,12 @@ function _benders_regularize_pass!(optimizer, root_object, rhs)
 
         variable_type = Plasmo.variable_type(optimizer.graph)
         zero_objective = JuMP.GenericAffExpr{Float64, variable_type}(0.0)
-        JuMP.set_objective(root_object, JuMP.MOI.MIN_SENSE, zero_objective)
 
-        solve_seconds = @elapsed JuMP.optimize!(root_object)
+        solve_seconds = @elapsed _benders_optimize_master!(
+            root_object;
+            objective = zero_objective,
+            sense = JuMP.MOI.MIN_SENSE,
+        )
         optimizer.time_root_problem_solve += solve_seconds
         status = JuMP.termination_status(root_object)
         status == JuMP.MOI.OPTIMAL ||
@@ -1114,7 +1154,7 @@ function run_benders_by_worker!(
         else
             JuMP.set_optimizer_attribute(root_object, "LogFile", "")
         end
-        JuMP.optimize!(root_object)
+        _benders_optimize_master!(root_object)
         root_solve_time = time() - root_start
         optimizer.time_root_problem_solve += root_solve_time
 
