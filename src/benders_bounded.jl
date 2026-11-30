@@ -297,6 +297,188 @@ function _benders_regularization_rhs(lower_bound, best_upper_bound, alpha)
     )
 end
 
+function _benders_regularization_row_count(root_object)
+    return JuMP.num_constraints(
+        root_object;
+        count_variable_in_set_constraints = false,
+    )
+end
+
+function _benders_restore_regularization_state!(
+    root_object,
+    original_objective,
+    original_sense,
+    cap_constraint,
+)
+    if root_object isa Plasmo.RemoteOptiGraph
+        objective_proxy =
+            Plasmo._convert_remote_to_proxy(root_object, original_objective)
+        edge_proxy = cap_constraint === nothing ?
+            nothing :
+            Plasmo._convert_remote_to_proxy(
+                root_object,
+                JuMP.owner_model(cap_constraint),
+            )
+        constraint_proxy = cap_constraint === nothing ?
+            nothing :
+            Plasmo._convert_remote_to_proxy(root_object, cap_constraint)
+        Distributed.remotecall_fetch(
+            root_object.worker,
+            root_object.graph,
+            objective_proxy,
+            original_sense,
+            edge_proxy,
+            constraint_proxy,
+        ) do darray, objective, sense, edge, constraint
+            local_graph = Plasmo.local_graph(darray)
+            local_objective = Plasmo._convert_proxy_to_local(
+                local_graph,
+                objective,
+            )
+            cleanup_errors = Any[]
+            try
+                JuMP.set_objective(local_graph, sense, local_objective)
+            catch err
+                push!(cleanup_errors, err)
+            end
+            if constraint !== nothing
+                try
+                    local_edge =
+                        Plasmo._convert_proxy_to_local(local_graph, edge)
+                    local_constraint =
+                        Plasmo._convert_proxy_to_local(local_graph, constraint)
+                    JuMP.MOI.delete(local_edge, local_constraint)
+                catch err
+                    push!(cleanup_errors, err)
+                end
+            end
+            isempty(cleanup_errors) || throw(CompositeException(cleanup_errors))
+            nothing
+        end
+    else
+        cleanup_errors = Any[]
+        try
+            JuMP.set_objective(root_object, original_sense, original_objective)
+        catch err
+            push!(cleanup_errors, err)
+        end
+        if cap_constraint !== nothing
+            try
+                JuMP.MOI.delete(
+                    JuMP.owner_model(cap_constraint),
+                    cap_constraint,
+                )
+            catch err
+                push!(cleanup_errors, err)
+            end
+        end
+        isempty(cleanup_errors) || throw(CompositeException(cleanup_errors))
+    end
+
+    if cap_constraint !== nothing
+        delete!(JuMP.object_dictionary(root_object), :_reg_con)
+        haskey(root_object, :_reg_con) &&
+            error("Regularization cap reference remained in the master")
+    end
+    return nothing
+end
+
+function _benders_regularize_pass!(optimizer, root_object, rhs)
+    haskey(root_object, :_reg_con) &&
+        error("Regularization cap was present before the regularization pass")
+    get(optimizer.ext, "openempire_regularization_cap_active", false) &&
+        error("A regularization cap was still active before the master pass")
+
+    next_objects = optimizer.solve_order_dict[root_object]
+    original_objective =
+        PlasmoBenders.get_regularize_objective_function(optimizer)[root_object]
+    original_sense = JuMP.objective_sense(root_object)
+    rows_before = _benders_regularization_row_count(root_object)
+    cap_constraint = nothing
+    rows_with_cap = rows_before
+    optimizer.ext["openempire_regularization_cap_active"] = true
+
+    candidate_objective = NaN
+    try
+        if rhs != Inf
+            @linkconstraint(
+                root_object,
+                _reg_con,
+                original_objective <= rhs,
+            )
+            cap_constraint = root_object[:_reg_con]
+            rows_with_cap = _benders_regularization_row_count(root_object)
+            rows_with_cap == rows_before + 1 ||
+                error(
+                    "Regularization cap added an unexpected number of master rows: " *
+                    "before=$rows_before after=$rows_with_cap",
+                )
+        end
+
+        variable_type = Plasmo.variable_type(optimizer.graph)
+        zero_objective = JuMP.GenericAffExpr{Float64, variable_type}(0.0)
+        JuMP.set_objective(root_object, JuMP.MOI.MIN_SENSE, zero_objective)
+
+        solve_seconds = @elapsed JuMP.optimize!(root_object)
+        optimizer.time_root_problem_solve += solve_seconds
+        status = JuMP.termination_status(root_object)
+        status == JuMP.MOI.OPTIMAL ||
+            error("Regularization master solve terminated with status $status")
+
+        candidate_objective = JuMP.value(root_object, original_objective)
+        objective_without_theta =
+            candidate_objective - PlasmoBenders._theta_value(
+                optimizer,
+                root_object,
+            )
+        optimizer.subgraph_objectives[root_object] = objective_without_theta
+        PlasmoBenders.get_regularize_ubs(optimizer)[root_object] =
+            objective_without_theta
+        for next_object in next_objects
+            comp_vars = optimizer.comp_vars[next_object]
+            current_primals =
+                PlasmoBenders._get_variable_values(root_object, comp_vars)
+            old_primals = optimizer.primal_iters[next_object]
+            optimizer.primal_iters[next_object] =
+                hcat(old_primals, current_primals)
+        end
+
+        if !optimizer.is_MIP && haskey(optimizer.parent_objects, root_object)
+            next_duals = PlasmoBenders._get_next_duals(optimizer, root_object)
+            dual_iters = optimizer.dual_iters[root_object]
+            optimizer.dual_iters[root_object] = hcat(dual_iters, next_duals)
+            push!(optimizer.phis[root_object], JuMP.objective_value(root_object))
+        end
+
+        optimizer.last_solutions[root_object] =
+            PlasmoBenders._get_object_last_solutions(root_object)
+    finally
+        _benders_restore_regularization_state!(
+            root_object,
+            original_objective,
+            original_sense,
+            cap_constraint,
+        )
+        rows_after = _benders_regularization_row_count(root_object)
+        rows_after == rows_before ||
+            error(
+                "Master row count did not return to its pre-regularization value: " *
+                "before=$rows_before after=$rows_after",
+            )
+        haskey(root_object, :_reg_con) &&
+            error("Regularization cap reference remained after cleanup")
+        optimizer.ext["openempire_regularization_cap_active"] = false
+    end
+
+    return (
+        candidate_objective = candidate_objective,
+        rows_before = rows_before,
+        rows_with_cap = rows_with_cap,
+        rows_after = _benders_regularization_row_count(root_object),
+        cap_removed = !haskey(root_object, :_reg_con),
+    )
+end
+
 function _benders_regularize_master!(optimizer, root_object, lower_bound)
     PlasmoBenders.get_regularize_lbs(optimizer)[root_object] = lower_bound
     alpha = PlasmoBenders.get_regularize_param(optimizer)
@@ -306,16 +488,20 @@ function _benders_regularize_master!(optimizer, root_object, lower_bound)
     original_objective =
         PlasmoBenders.get_regularize_objective_function(optimizer)[root_object]
 
-    regularization_seconds = @elapsed PlasmoBenders._regularize_pass!(
-        optimizer,
-        root_object,
-    )
-    candidate_objective = JuMP.value(root_object, original_objective)
+    pass_result = nothing
+    regularization_seconds = @elapsed begin
+        pass_result = _benders_regularize_pass!(optimizer, root_object, rhs)
+    end
+    candidate_objective = pass_result.candidate_objective
     return (
         alpha = alpha,
         rhs = rhs,
         candidate_objective = candidate_objective,
         regularization_seconds = regularization_seconds,
+        rows_before = pass_result.rows_before,
+        rows_with_cap = pass_result.rows_with_cap,
+        rows_after = pass_result.rows_after,
+        cap_removed = pass_result.cap_removed,
     )
 end
 
@@ -902,6 +1088,21 @@ function run_benders_by_worker!(
         root_object = optimizer.solve_order[1]
         root_start = time()
         root_iteration = optimizer.current_iter + 1
+        get(optimizer.ext, "openempire_regularization_cap_active", false) &&
+            error("A regularization cap remained active before the ordinary master solve")
+        haskey(root_object, :_reg_con) &&
+            error("A regularization cap reference remained before the ordinary master solve")
+        master_rows_before_solve =
+            _benders_regularization_row_count(root_object)
+        expected_master_rows =
+            get(optimizer.ext, "openempire_expected_master_rows", nothing)
+        if expected_master_rows !== nothing &&
+           master_rows_before_solve != expected_master_rows
+            error(
+                "Master row count changed outside permanent cut generation: " *
+                "expected=$expected_master_rows actual=$master_rows_before_solve",
+            )
+        end
         JuMP.set_optimizer_attribute(
             root_object,
             "LogToConsole",
@@ -930,6 +1131,10 @@ function run_benders_by_worker!(
         regularization_rhs = missing
         regularization_seconds = 0.0
         regularized_master_objective = root_objective
+        regularization_rows_before = missing
+        regularization_rows_with_cap = missing
+        regularization_rows_after = missing
+        regularization_cap_removed = missing
         if regularization_enabled
             regularization = _benders_regularize_master!(
                 optimizer,
@@ -939,6 +1144,10 @@ function run_benders_by_worker!(
             regularization_rhs = regularization.rhs
             regularization_seconds = regularization.regularization_seconds
             regularized_master_objective = regularization.candidate_objective
+            regularization_rows_before = regularization.rows_before
+            regularization_rows_with_cap = regularization.rows_with_cap
+            regularization_rows_after = regularization.rows_after
+            regularization_cap_removed = regularization.cap_removed
         end
 
         append_benders_energy_adequacy_diagnostics!(
@@ -1148,9 +1357,19 @@ function run_benders_by_worker!(
             optimizer.best_upper_bound = upper_bound
         end
 
+        rows_before_cut_generation =
+            _benders_regularization_row_count(root_object)
         cut_start = time()
         PlasmoBenders._add_Benders_cuts!(optimizer)
         cut_seconds = time() - cut_start
+        rows_after_cut_generation =
+            _benders_regularization_row_count(root_object)
+        permanent_rows_added =
+            rows_after_cut_generation - rows_before_cut_generation
+        permanent_rows_added >= 0 ||
+            error("Permanent cut generation unexpectedly removed master rows")
+        optimizer.ext["openempire_expected_master_rows"] =
+            rows_after_cut_generation
 
         push!(optimizer.lower_bounds, lower_bound)
         push!(optimizer.upper_bounds, upper_bound)
@@ -1209,6 +1428,14 @@ function run_benders_by_worker!(
                 "regularization_rhs",
                 "regularization_seconds",
                 "regularized_master_objective",
+                "master_rows_before_solve",
+                "regularization_rows_before",
+                "regularization_rows_with_cap",
+                "regularization_rows_after",
+                "regularization_cap_removed",
+                "master_rows_before_cut_generation",
+                "permanent_rows_added",
+                "master_rows_after_cut_generation",
             ),
             [(
                 optimizer.current_iter,
@@ -1225,6 +1452,14 @@ function run_benders_by_worker!(
                 regularization_rhs,
                 regularization_seconds,
                 regularized_master_objective,
+                master_rows_before_solve,
+                regularization_rows_before,
+                regularization_rows_with_cap,
+                regularization_rows_after,
+                regularization_cap_removed,
+                rows_before_cut_generation,
+                permanent_rows_added,
+                rows_after_cut_generation,
             )],
         )
 

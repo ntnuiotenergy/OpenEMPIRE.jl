@@ -8,6 +8,7 @@ using XLSX
 using CSV
 using Clustering
 using Dates
+using Distributed
 using DelimitedFiles
 using Random
 using SHA

@@ -451,19 +451,38 @@ end
     lower_bound = JuMP.objective_value(root)
     PlasmoBenders._save_subproblem_objective!(optimizer, root)
 
+    original_objective = JuMP.objective_function(root)
+    original_sense = JuMP.objective_sense(root)
+    rows_before_regularization =
+        OpenEMPIRE._benders_regularization_row_count(root)
     first_pass =
         OpenEMPIRE._benders_regularize_master!(optimizer, root, lower_bound)
     @test isinf(first_pass.rhs)
     @test first_pass.alpha == 0.5
     @test PlasmoBenders.get_regularize_lbs(optimizer)[root] == lower_bound
+    @test first_pass.rows_before == rows_before_regularization
+    @test first_pass.rows_with_cap == rows_before_regularization
+    @test first_pass.rows_after == rows_before_regularization
+    @test first_pass.cap_removed
+    @test JuMP.objective_function(root) == original_objective
+    @test JuMP.objective_sense(root) == original_sense
+    @test !optimizer.ext["openempire_regularization_cap_active"]
 
     PlasmoBenders.get_regularize_best_ub(optimizer)[root] = lower_bound + 20
     PlasmoBenders._save_subproblem_objective!(optimizer, root)
+    rows_before_capped_regularization =
+        OpenEMPIRE._benders_regularization_row_count(root)
     capped_pass =
         OpenEMPIRE._benders_regularize_master!(optimizer, root, lower_bound)
     @test capped_pass.rhs ≈ lower_bound + 10
     @test capped_pass.candidate_objective <= capped_pass.rhs + 1e-8
-    @test JuMP.objective_sense(root) == JuMP.MOI.MIN_SENSE
+    @test capped_pass.rows_before == rows_before_capped_regularization
+    @test capped_pass.rows_with_cap == rows_before_capped_regularization + 1
+    @test capped_pass.rows_after == rows_before_capped_regularization
+    @test capped_pass.cap_removed
+    @test JuMP.objective_function(root) == original_objective
+    @test JuMP.objective_sense(root) == original_sense
+    @test !optimizer.ext["openempire_regularization_cap_active"]
     @test !haskey(root, :_reg_con)
     for subproblem in optimizer.solve_order[2:end]
         saved_primals = optimizer.primal_iters[subproblem][:, end]
@@ -473,6 +492,52 @@ end
         )
         @test saved_primals ≈ candidate_primals
     end
+
+    @constraint(nodes[1], investment <= -1.0)
+    rows_before_failed_pass =
+        OpenEMPIRE._benders_regularization_row_count(root)
+    @test_throws ErrorException OpenEMPIRE._benders_regularize_master!(
+        optimizer,
+        root,
+        lower_bound,
+    )
+    @test JuMP.objective_sense(root) == original_sense
+    @test JuMP.objective_function(root) == original_objective
+    @test OpenEMPIRE._benders_regularization_row_count(root) ==
+          rows_before_failed_pass
+    @test !haskey(root, :_reg_con)
+end
+
+@testset "Remote regularization cap cleanup" begin
+    graph = Plasmo.RemoteOptiGraph(
+        name = :remote_regularization_cleanup_test,
+        worker = 1,
+    )
+    node = Plasmo.add_node(graph)
+    second_node = Plasmo.add_node(graph)
+    @variable(node, investment >= 0)
+    @variable(second_node, auxiliary >= 0)
+    @objective(graph, Min, investment + auxiliary)
+    JuMP.set_optimizer(graph, HiGHS.Optimizer)
+    baseline_rows = OpenEMPIRE._benders_regularization_row_count(graph)
+    original_objective = JuMP.objective_function(graph)
+
+    @linkconstraint(graph, _reg_con, original_objective <= 5.0)
+    cap_constraint = graph[:_reg_con]
+    @objective(graph, Min, 0.0 * investment)
+    JuMP.optimize!(graph)
+    @test JuMP.termination_status(graph) == JuMP.MOI.OPTIMAL
+
+    OpenEMPIRE._benders_restore_regularization_state!(
+        graph,
+        original_objective,
+        JuMP.MOI.MIN_SENSE,
+        cap_constraint,
+    )
+    @test OpenEMPIRE._benders_regularization_row_count(graph) == baseline_rows
+    @test JuMP.objective_sense(graph) == JuMP.MOI.MIN_SENSE
+    @test JuMP.objective_function(graph) == original_objective
+    @test !haskey(graph, :_reg_con)
 end
 
 @testset "Load shedding diagnostics" begin

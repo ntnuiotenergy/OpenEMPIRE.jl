@@ -7,6 +7,7 @@ authors = ["Gerardo A Perez-Valdes <GerardoA.Perez-Valdes@sintef.no>", "Truls Fl
 CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 Clustering = "aaaa29a8-35af-508c-8bc3-b662a17a0fe5"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
 DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 Gurobi = "2e9cd046-0924-5485-92f1-d5272153d98b"
 HiGHS = "87dc4568-4c63-4d18-b0c0-bb2238e4078b"
