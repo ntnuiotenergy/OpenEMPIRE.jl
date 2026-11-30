@@ -415,6 +415,62 @@ end
     @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 1.0) ≈ 30.0
 end
 
+@testset "Regularized energy-adequacy diagnostics use the candidate snapshot" begin
+    previous_log_dir = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", nothing)
+    mktempdir() do log_dir
+        ENV["OPENEMPIRE_LIVE_LOG_DIR"] = log_dir
+        try
+            fixture = _energy_adequacy_benders_fixture(false, true, true)
+            optimizer = fixture.optimizer
+            root = optimizer.solve_order[1]
+            JuMP.optimize!(root)
+            lower_bound = JuMP.objective_value(root)
+            PlasmoBenders._save_subproblem_objective!(optimizer, root)
+            PlasmoBenders.get_regularize_best_ub(optimizer)[root] =
+                lower_bound + 20
+
+            pass = OpenEMPIRE._benders_regularize_master!(
+                optimizer,
+                root,
+                lower_bound,
+            )
+            data = fixture.energy_adequacy
+            saved_values =
+                optimizer.ext["openempire_energy_adequacy_values"].values
+            @test pass.cap_removed
+            @test length(saved_values) ==
+                  length(data.capacity_variables) +
+                  length(data.auxiliary_variables)
+
+            rows = OpenEMPIRE.append_benders_energy_adequacy_diagnostics!(
+                optimizer,
+                1,
+                true,
+            )
+            @test length(rows) == length(data.records)
+            capacity_count = length(data.capacity_variables)
+            for record in data.records
+                maximum_generation_energy = sum(
+                    term.coefficient * saved_values[term.variable_index]
+                    for term in record.capacity_terms;
+                    init = 0.0,
+                )
+                row = rows[record.index]
+                @test row[8] ≈
+                      record.demand_energy - maximum_generation_energy
+                @test row[10] ≈
+                      saved_values[capacity_count + record.index]
+            end
+        finally
+            if previous_log_dir === nothing
+                delete!(ENV, "OPENEMPIRE_LIVE_LOG_DIR")
+            else
+                ENV["OPENEMPIRE_LIVE_LOG_DIR"] = previous_log_dir
+            end
+        end
+    end
+end
+
 @testset "Benders regularization master pass" begin
     solver = optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)
     graph = Plasmo.OptiGraph()

@@ -492,6 +492,20 @@ function _benders_regularize_pass!(optimizer, root_object, rhs)
 
         optimizer.last_solutions[root_object] =
             PlasmoBenders._get_object_last_solutions(root_object)
+        if haskey(optimizer.ext, "energy_adequacy")
+            adequacy_data = optimizer.ext["energy_adequacy"]
+            adequacy_variables = vcat(
+                adequacy_data.capacity_variables,
+                adequacy_data.auxiliary_variables,
+            )
+            optimizer.ext["openempire_energy_adequacy_values"] = (
+                iteration = optimizer.current_iter + 1,
+                values = PlasmoBenders._get_variable_values(
+                    root_object,
+                    adequacy_variables,
+                ),
+            )
+        end
     finally
         _benders_restore_regularization_state!(
             root_object,
@@ -744,7 +758,18 @@ function append_benders_energy_adequacy_diagnostics!(
     root_object = optimizer.solve_order[1]
     data = optimizer.ext["energy_adequacy"]
     all_variables = vcat(data.capacity_variables, data.auxiliary_variables)
-    values = PlasmoBenders._get_variable_values(root_object, all_variables)
+    saved_values = get(
+        optimizer.ext,
+        "openempire_energy_adequacy_values",
+        nothing,
+    )
+    values = if regularization_enabled && saved_values !== nothing
+        saved_values.iteration == iteration ||
+            error("Saved energy-adequacy values do not match the current iteration")
+        saved_values.values
+    else
+        PlasmoBenders._get_variable_values(root_object, all_variables)
+    end
     length(values) == length(all_variables) ||
         error("Energy-adequacy diagnostic value count does not match its variables")
 
