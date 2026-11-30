@@ -3,6 +3,7 @@ using HiGHS
 using JuMP
 using Plasmo
 using PlasmoBenders
+using TimeStruct
 
 @testset "Benders live logging" begin
     model = JuMP.Model()
@@ -77,6 +78,331 @@ using PlasmoBenders
             delete!(ENV, "OPENEMPIRE_LIVE_LOG_DIR")
         else
             ENV["OPENEMPIRE_LIVE_LOG_DIR"] = previous_log_dir
+        end
+    end
+end
+
+function _energy_adequacy_benders_fixture(multicut, regularize, enabled)
+    periods = OpenEMPIRE.create_timestruct(
+        1,
+        1,
+        2,
+        1,
+        0,
+        0,
+        2;
+        operational_hours_per_year = 2,
+    )
+    sp = first(strat_periods(periods))
+    representative_periods = collect(repr_periods(sp))
+    function profile_for_scenarios(rp1_s1, rp1_s2, rp2_s1, rp2_s2)
+        return StrategicProfile([
+            RepresentativeProfile([
+                ScenarioProfile([
+                    OperationalProfile([rp1_s1]),
+                    OperationalProfile([rp1_s2]),
+                ]),
+                ScenarioProfile([
+                    OperationalProfile([rp2_s1]),
+                    OperationalProfile([rp2_s2]),
+                ]),
+            ]),
+        ])
+    end
+    scenario_times = [
+        only(
+            collect(
+                opscenarios(
+                    representative_periods[representative_period_index],
+                )[scenario_index],
+            ),
+        )
+        for scenario_index in 1:2,
+        representative_period_index in 1:2
+    ]
+    sets = OpenEMPIRE.EmpireSets(
+        Node = ["n"],
+        Generator = ["g"],
+        Technology = ["technology"],
+        GeneratorsOfNode = [("n", "g")],
+        GeneratorsOfTechnology = [("technology", "g")],
+    )
+    params = OpenEMPIRE.EmpireParams(
+        sload = Dict("n" => profile_for_scenarios(10.0, 6.0, 8.0, 4.0)),
+        genCapAvail = Dict(
+            ("n", "g") => profile_for_scenarios(1.0, 0.8, 0.5, 1.0),
+        ),
+        genCapAvailType = Dict("g" => 1.0),
+        nodeLostLoadCost = Dict(
+            "n" => profile_for_scenarios(100.0, 120.0, 80.0, 50.0),
+        ),
+        genMargCost = Dict("g" => FixedProfile(0.0)),
+    )
+    discounter = Discounter(0.0, 1, periods)
+    solver = optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)
+
+    graph = Plasmo.RemoteOptiGraph(
+        name = :energy_adequacy_test,
+        worker = myid(),
+    )
+    master_graph = Plasmo.RemoteOptiGraph(name = :master, worker = myid())
+    master = Plasmo.add_node(master_graph)
+    Plasmo.set_name(master, :master)
+    @variable(
+        master,
+        genInstalledCap[
+            node in ["n"],
+            generator in ["g"],
+            strategic_period in [sp]
+        ] >= 0;
+        container = OpenEMPIRE.BendersIndexedVarArray,
+    )
+    OpenEMPIRE.unsafe_insertvar!(genInstalledCap, "n", "g", sp)
+    @objective(master, Min, 5.0 * genInstalledCap["n", "g", sp])
+    Plasmo.set_to_node_objectives(master_graph)
+    Plasmo.add_subgraph(graph, master_graph)
+
+    scenario_nodes = Any[]
+    for scenario_index in 1:2
+        scenario_graph = Plasmo.RemoteOptiGraph(
+            name = Symbol("scenario_$scenario_index"),
+            worker = myid(),
+        )
+        node = Plasmo.add_node(scenario_graph)
+        Plasmo.set_name(node, Symbol("scenario_$scenario_index"))
+        @variable(node, generation[1:2] >= 0)
+        @variable(node, loadShed[1:2] >= 0)
+        child_times = scenario_times[scenario_index, :]
+        for representative_period_index in 1:2
+            time = child_times[representative_period_index]
+            @constraint(
+                node,
+                generation[representative_period_index] +
+                loadShed[representative_period_index] ==
+                OpenEMPIRE.load(params, "n", time),
+            )
+        end
+        @objective(
+            node,
+            Min,
+            sum(
+                OpenEMPIRE.objective_weight(
+                    child_times[representative_period_index],
+                    discounter;
+                    type = "avg_year",
+                ) *
+                OpenEMPIRE.lost_load_cost(
+                    params,
+                    "n",
+                    child_times[representative_period_index],
+                ) *
+                loadShed[representative_period_index]
+                for representative_period_index in 1:2
+            ),
+        )
+        Plasmo.set_to_node_objectives(scenario_graph)
+        Plasmo.add_subgraph(graph, scenario_graph)
+        for representative_period_index in 1:2
+            time = child_times[representative_period_index]
+            @linkconstraint(
+                graph,
+                generation[representative_period_index] <=
+                OpenEMPIRE.gencap_avail(params, "n", "g", time) *
+                master[:genInstalledCap]["n", "g", sp],
+            )
+        end
+        push!(scenario_nodes, (sp, scenario_index, node))
+    end
+
+    optimizer = PlasmoBenders.BendersAlgorithm(
+        graph,
+        master_graph;
+        solver = solver,
+        max_iters = 100,
+        tol = 1e-8,
+        regularize = regularize,
+        regularize_param = 0.5,
+        warm_start = false,
+        multicut = multicut,
+    )
+    energy_adequacy = enabled ?
+        OpenEMPIRE.configure_benders_energy_adequacy!(
+            optimizer,
+            master,
+            scenario_nodes,
+            sets,
+            params,
+            discounter,
+        ) : nothing
+
+    deterministic_equivalent = JuMP.Model(solver)
+    @variable(deterministic_equivalent, capacity >= 0)
+    @variable(deterministic_equivalent, direct_generation[1:2, 1:2] >= 0)
+    @variable(deterministic_equivalent, direct_load_shed[1:2, 1:2] >= 0)
+    for scenario_index in 1:2, representative_period_index in 1:2
+        time = scenario_times[scenario_index, representative_period_index]
+        @constraint(
+            deterministic_equivalent,
+            direct_generation[scenario_index, representative_period_index] +
+            direct_load_shed[scenario_index, representative_period_index] ==
+            OpenEMPIRE.load(params, "n", time),
+        )
+        @constraint(
+            deterministic_equivalent,
+            direct_generation[scenario_index, representative_period_index] <=
+            OpenEMPIRE.gencap_avail(params, "n", "g", time) * capacity,
+        )
+    end
+    @objective(
+        deterministic_equivalent,
+        Min,
+        5.0 * capacity +
+        sum(
+            OpenEMPIRE.objective_weight(
+                scenario_times[scenario_index, representative_period_index],
+                discounter;
+                type = "avg_year",
+            ) *
+            OpenEMPIRE.lost_load_cost(
+                params,
+                "n",
+                scenario_times[scenario_index, representative_period_index],
+            ) *
+            direct_load_shed[scenario_index, representative_period_index]
+            for scenario_index in 1:2,
+            representative_period_index in 1:2
+        ),
+    )
+    JuMP.optimize!(deterministic_equivalent)
+    direct_objective = JuMP.objective_value(deterministic_equivalent)
+    JuMP.fix(capacity, 0.0; force = true)
+    JuMP.optimize!(deterministic_equivalent)
+    zero_capacity_recourse = [
+        sum(
+            OpenEMPIRE.objective_weight(
+                scenario_times[scenario_index, representative_period_index],
+                discounter;
+                type = "avg_year",
+            ) *
+            OpenEMPIRE.lost_load_cost(
+                params,
+                "n",
+                scenario_times[scenario_index, representative_period_index],
+            ) *
+            JuMP.value(
+                direct_load_shed[scenario_index, representative_period_index],
+            )
+            for representative_period_index in 1:2
+        )
+        for scenario_index in 1:2
+    ]
+
+    return (
+        optimizer = optimizer,
+        master = master,
+        sp = sp,
+        scenario_nodes = scenario_nodes,
+        energy_adequacy = energy_adequacy,
+        direct_objective = direct_objective,
+        zero_capacity_recourse = zero_capacity_recourse,
+        regularize = regularize,
+        enabled = enabled,
+    )
+end
+
+@testset "Energy adequacy bounds preserve the deterministic equivalent" begin
+    previous_log_dir = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", nothing)
+    mktempdir() do log_dir
+        ENV["OPENEMPIRE_LIVE_LOG_DIR"] = log_dir
+
+        try
+            for multicut in (false, true),
+                regularize in (false, true),
+                enabled in (false, true)
+                fixture = _energy_adequacy_benders_fixture(
+                    multicut,
+                    regularize,
+                    enabled,
+                )
+                optimizer = fixture.optimizer
+                if enabled
+                    data = fixture.energy_adequacy
+                    @test length(data.auxiliary_variables) == 4
+                    root = optimizer.solve_order[1]
+                    capacity =
+                        fixture.master[:genInstalledCap]["n", "g", fixture.sp]
+                    theta_vars = optimizer.ext["theta_vars"][root]
+                    child_bounds = zeros(length(theta_vars))
+                    for record in data.records
+                        child_bounds[record.theta_index] +=
+                            record.minimum_weighted_cost * record.demand_energy
+                    end
+
+                    JuMP.fix(capacity, 0.0; force = true)
+                    JuMP.optimize!(root)
+                    @test all(
+                        child_bounds[scenario_index] <=
+                        fixture.zero_capacity_recourse[scenario_index] + 1e-6
+                        for scenario_index in eachindex(child_bounds)
+                    )
+                    theta_values =
+                        PlasmoBenders._get_variable_values(root, theta_vars)
+                    if multicut
+                        @test theta_values ≈ child_bounds atol = 1e-6
+                    else
+                        @test sum(theta_values) ≈ sum(child_bounds) atol = 1e-6
+                    end
+                    auxiliary_values = PlasmoBenders._get_variable_values(
+                        root,
+                        data.auxiliary_variables,
+                    )
+                    @test auxiliary_values ≈
+                          [record.demand_energy for record in data.records] atol = 1e-6
+                    JuMP.unfix(capacity)
+                end
+
+                PlasmoBenders.run_algorithm!(optimizer; output = false)
+                @test optimizer.status == JuMP.MOI.OPTIMAL
+                @test JuMP.objective_value(optimizer) ≈ fixture.direct_objective atol = 1e-6
+
+                if enabled
+                    data = fixture.energy_adequacy
+                    root = optimizer.solve_order[1]
+                    capacity =
+                        fixture.master[:genInstalledCap]["n", "g", fixture.sp]
+                    JuMP.fix(capacity, 5.0; force = true)
+                    JuMP.fix(data.auxiliary_variables[1], 6.0; force = true)
+                    JuMP.optimize!(root)
+                    diagnostic_rows =
+                        OpenEMPIRE.append_benders_energy_adequacy_diagnostics!(
+                            optimizer,
+                            999,
+                            regularize,
+                        )
+                    first_row = first(diagnostic_rows)
+                    @test first_row[8] ≈ 5.0
+                    @test first_row[9] ≈ 5.0
+                    @test first_row[10] ≈ 6.0
+                    @test first_row[11] ≈ 1.0
+                    @test first_row[13] ≈ first_row[12] * 5.0
+                    @test first_row[14] ≈ first_row[12] * 6.0
+                    @test first_row[15] == regularize
+                else
+                    @test !haskey(optimizer.ext, "energy_adequacy")
+                end
+            end
+
+            diagnostic_lines =
+                readlines(joinpath(log_dir, "energy_adequacy_diagnostics.csv"))
+            @test length(diagnostic_lines) == 17
+            @test diagnostic_lines[1] ==
+                  join(OpenEMPIRE.BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER, ",")
+        finally
+            if previous_log_dir === nothing
+                delete!(ENV, "OPENEMPIRE_LIVE_LOG_DIR")
+            else
+                ENV["OPENEMPIRE_LIVE_LOG_DIR"] = previous_log_dir
+            end
         end
     end
 end

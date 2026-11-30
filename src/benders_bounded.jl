@@ -319,6 +319,252 @@ function _benders_regularize_master!(optimizer, root_object, lower_bound)
     )
 end
 
+const BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER = (
+    "iteration",
+    "subproblem_index",
+    "strategic_period",
+    "scenario",
+    "representative_period_index",
+    "demand_energy_mwh",
+    "maximum_generation_energy_mwh",
+    "calculated_energy_deficit_mwh",
+    "minimum_energy_shortage_mwh",
+    "auxiliary_shortage_value_mwh",
+    "auxiliary_excess_shortage_mwh",
+    "minimum_weighted_cost_per_mwh",
+    "weighted_recourse_lower_bound",
+    "auxiliary_weighted_contribution",
+    "regularization_enabled",
+)
+
+function configure_benders_energy_adequacy!(
+    optimizer,
+    master_node,
+    scenario_nodes,
+    sets,
+    par,
+    discounter,
+)
+    root_object = optimizer.solve_order[1]
+    child_objects = optimizer.solve_order_dict[root_object]
+    theta_vars = optimizer.ext["theta_vars"][root_object]
+
+    length(child_objects) == length(scenario_nodes) ||
+        error("Energy-adequacy metadata does not match the Benders child count")
+    length(theta_vars) == length(child_objects) ||
+        error("Energy-adequacy theta count does not match the Benders child count")
+
+    variable_type = Plasmo.variable_type(root_object)
+    capacity_variables = variable_type[]
+    capacity_variable_indices = Dict{variable_type, Int}()
+    records = NamedTuple[]
+
+    for (child_index, (sp, scenario_index, _)) in enumerate(scenario_nodes)
+        representative_periods = collect(repr_periods(sp))
+        for (representative_period_index, representative_period) in
+            enumerate(representative_periods)
+            scenario_times = collect(opscenarios(representative_period)[scenario_index])
+            isempty(scenario_times) &&
+                error("Energy-adequacy representative period has no operational times")
+
+            demand_energy = sum(
+                load(par, n, t)
+                for n in nodes(sets)
+                for t in scenario_times;
+                init = 0.0,
+            )
+            isfinite(demand_energy) && demand_energy >= 0 ||
+                error("Energy-adequacy demand must be finite and nonnegative")
+
+            weighted_voll = [
+                objective_weight(t, discounter; type = "avg_year") *
+                lost_load_cost(par, n, t)
+                for n in nodes(sets)
+                for t in scenario_times
+            ]
+            isempty(weighted_voll) &&
+                error("Energy-adequacy representative period has no load-cost weights")
+            all(isfinite, weighted_voll) ||
+                error("Energy-adequacy weighted load-shedding costs must be finite")
+            minimum_weighted_cost = minimum(weighted_voll)
+            minimum_weighted_cost >= 0 ||
+                error("Energy-adequacy weighted load-shedding costs must be nonnegative")
+
+            capacity_terms = NamedTuple[]
+            for n in nodes(sets), g in generators(sets, n)
+                marginal_costs = [
+                    gen_marginal_cost(par, g, t) for t in scenario_times
+                ]
+                all(isfinite, marginal_costs) &&
+                    all(cost -> cost >= 0, marginal_costs) ||
+                    error(
+                        "Energy-adequacy bounds require finite, nonnegative generation costs",
+                    )
+                coefficient = sum(
+                    gencap_avail(par, n, g, t)
+                    for t in scenario_times;
+                    init = 0.0,
+                )
+                coefficient >= 0 ||
+                    error("Energy-adequacy generation availability must be nonnegative")
+                isfinite(coefficient) ||
+                    error("Energy-adequacy generation availability must be finite")
+                iszero(coefficient) && continue
+
+                variable = master_node[:genInstalledCap][n, g, sp]
+                variable_index = get(capacity_variable_indices, variable, 0)
+                if variable_index == 0
+                    push!(capacity_variables, variable)
+                    variable_index = length(capacity_variables)
+                    capacity_variable_indices[variable] = variable_index
+                end
+                push!(
+                    capacity_terms,
+                    (variable_index = variable_index, coefficient = coefficient),
+                )
+            end
+
+            push!(
+                records,
+                (
+                    index = length(records) + 1,
+                    theta_index = child_index,
+                    subproblem_index = child_index + 1,
+                    strategic_period = string(sp),
+                    scenario = string(scenario_index),
+                    representative_period_index = representative_period_index,
+                    demand_energy = demand_energy,
+                    minimum_weighted_cost = minimum_weighted_cost,
+                    capacity_terms = capacity_terms,
+                ),
+            )
+        end
+    end
+
+    isempty(records) &&
+        error("Energy-adequacy formulation found no scenario representative periods")
+
+    auxiliary_variables = @variable(
+        master_node,
+        energy_adequacy_shortage[1:length(records)] >= 0,
+    )
+    for record in records
+        generation_energy = sum(
+            term.coefficient * capacity_variables[term.variable_index]
+            for term in record.capacity_terms;
+            init = 0.0,
+        )
+        @constraint(
+            master_node,
+            auxiliary_variables[record.index] >=
+            record.demand_energy - generation_energy,
+        )
+        # A minimum shortage cannot exceed total demand; this also bounds the
+        # auxiliary during the zero-objective regularization pass.
+        @constraint(
+            master_node,
+            auxiliary_variables[record.index] <= record.demand_energy,
+        )
+    end
+
+    if PlasmoBenders.get_multicut(optimizer)
+        for child_index in eachindex(child_objects)
+            recourse_lower_bound = sum(
+                record.minimum_weighted_cost *
+                auxiliary_variables[record.index]
+                for record in records
+                if record.theta_index == child_index;
+                init = 0.0,
+            )
+            @linkconstraint(
+                root_object,
+                theta_vars[child_index] >= recourse_lower_bound,
+            )
+        end
+    else
+        recourse_lower_bound = sum(
+            record.minimum_weighted_cost *
+            auxiliary_variables[record.index]
+            for record in records;
+            init = 0.0,
+        )
+        @linkconstraint(
+            root_object,
+            sum(theta_vars) >= recourse_lower_bound,
+        )
+    end
+
+    energy_adequacy = (
+        records = records,
+        capacity_variables = capacity_variables,
+        auxiliary_variables = auxiliary_variables,
+    )
+    optimizer.ext["energy_adequacy"] = energy_adequacy
+    append_benders_live_rows!(
+        "energy_adequacy_diagnostics.csv",
+        BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER,
+        Any[],
+    )
+    return energy_adequacy
+end
+
+function append_benders_energy_adequacy_diagnostics!(
+    optimizer,
+    iteration,
+    regularization_enabled,
+)
+    haskey(optimizer.ext, "energy_adequacy") || return nothing
+
+    root_object = optimizer.solve_order[1]
+    data = optimizer.ext["energy_adequacy"]
+    all_variables = vcat(data.capacity_variables, data.auxiliary_variables)
+    values = PlasmoBenders._get_variable_values(root_object, all_variables)
+    length(values) == length(all_variables) ||
+        error("Energy-adequacy diagnostic value count does not match its variables")
+
+    capacity_count = length(data.capacity_variables)
+    rows = Any[]
+    for record in data.records
+        maximum_generation_energy = sum(
+            term.coefficient * values[term.variable_index]
+            for term in record.capacity_terms;
+            init = 0.0,
+        )
+        calculated_deficit =
+            record.demand_energy - maximum_generation_energy
+        minimum_shortage = max(calculated_deficit, 0.0)
+        auxiliary_shortage =
+            values[capacity_count + record.index]
+
+        push!(
+            rows,
+            (
+                iteration,
+                record.subproblem_index,
+                record.strategic_period,
+                record.scenario,
+                record.representative_period_index,
+                record.demand_energy,
+                maximum_generation_energy,
+                calculated_deficit,
+                minimum_shortage,
+                auxiliary_shortage,
+                auxiliary_shortage - minimum_shortage,
+                record.minimum_weighted_cost,
+                record.minimum_weighted_cost * minimum_shortage,
+                record.minimum_weighted_cost * auxiliary_shortage,
+                regularization_enabled,
+            ),
+        )
+    end
+    append_benders_live_rows!(
+        "energy_adequacy_diagnostics.csv",
+        BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER,
+        rows,
+    )
+    return rows
+end
+
 function _benders_local_variable(lgraph, variable)
     if variable isa Plasmo.RemoteVariableRef
         proxy = Plasmo._convert_remote_to_proxy(
@@ -694,6 +940,12 @@ function run_benders_by_worker!(
             regularization_seconds = regularization.regularization_seconds
             regularized_master_objective = regularization.candidate_objective
         end
+
+        append_benders_energy_adequacy_diagnostics!(
+            optimizer,
+            root_iteration,
+            regularization_enabled,
+        )
 
         master_rows, investment_cost, theta_value =
             _benders_master_trajectory_snapshot(
