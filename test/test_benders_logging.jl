@@ -2,6 +2,7 @@ using Distributed
 using HiGHS
 using JuMP
 using Plasmo
+using PlasmoBenders
 
 @testset "Benders live logging" begin
     model = JuMP.Model()
@@ -77,6 +78,74 @@ using Plasmo
         else
             ENV["OPENEMPIRE_LIVE_LOG_DIR"] = previous_log_dir
         end
+    end
+end
+
+@testset "Benders regularization objective cap" begin
+    @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 0.5) ≈ 20.0
+    @test OpenEMPIRE._benders_regularization_rhs(10.0, Inf, 0.5) == Inf
+    @test OpenEMPIRE._benders_regularization_rhs(10.0, 8.0, 0.5) == 10.0
+    @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 0.0) ≈ 10.0
+    @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 1.0) ≈ 30.0
+end
+
+@testset "Benders regularization master pass" begin
+    solver = optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)
+    graph = Plasmo.OptiGraph()
+    Plasmo.set_optimizer(graph, solver)
+    @optinode(graph, nodes[1:3])
+    @variable(nodes[1], investment >= 0)
+    @objective(nodes[1], Min, investment)
+    @variable(nodes[2], operation_a >= 0)
+    @objective(nodes[2], Min, 10 * operation_a)
+    @variable(nodes[3], operation_b >= 0)
+    @objective(nodes[3], Min, 20 * operation_b)
+    @linkconstraint(graph, nodes[1][:investment] + nodes[2][:operation_a] >= 5)
+    @linkconstraint(graph, nodes[1][:investment] + nodes[3][:operation_b] >= 8)
+    Plasmo.apply_partition!(graph, Plasmo.Partition(graph, [1, 2, 3]))
+    Plasmo.set_optimizer(graph, HiGHS.Optimizer)
+    Plasmo.set_to_node_objectives(graph)
+
+    subgraphs = Plasmo.local_subgraphs(graph)
+    for subgraph in subgraphs
+        Plasmo.set_to_node_objectives(subgraph)
+        Plasmo.set_optimizer(subgraph, solver)
+    end
+    optimizer = PlasmoBenders.BendersAlgorithm(
+        graph,
+        subgraphs[1];
+        solver = HiGHS.Optimizer,
+        regularize = true,
+        regularize_param = 0.5,
+        warm_start = false,
+        multicut = false,
+    )
+    root = optimizer.solve_order[1]
+    JuMP.optimize!(root)
+    lower_bound = JuMP.objective_value(root)
+    PlasmoBenders._save_subproblem_objective!(optimizer, root)
+
+    first_pass =
+        OpenEMPIRE._benders_regularize_master!(optimizer, root, lower_bound)
+    @test isinf(first_pass.rhs)
+    @test first_pass.alpha == 0.5
+    @test PlasmoBenders.get_regularize_lbs(optimizer)[root] == lower_bound
+
+    PlasmoBenders.get_regularize_best_ub(optimizer)[root] = lower_bound + 20
+    PlasmoBenders._save_subproblem_objective!(optimizer, root)
+    capped_pass =
+        OpenEMPIRE._benders_regularize_master!(optimizer, root, lower_bound)
+    @test capped_pass.rhs ≈ lower_bound + 10
+    @test capped_pass.candidate_objective <= capped_pass.rhs + 1e-8
+    @test JuMP.objective_sense(root) == JuMP.MOI.MIN_SENSE
+    @test !haskey(root, :_reg_con)
+    for subproblem in optimizer.solve_order[2:end]
+        saved_primals = optimizer.primal_iters[subproblem][:, end]
+        candidate_primals = PlasmoBenders._get_variable_values(
+            root,
+            optimizer.comp_vars[subproblem],
+        )
+        @test saved_primals ≈ candidate_primals
     end
 end
 

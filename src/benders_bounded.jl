@@ -290,6 +290,35 @@ function benders_subproblem_gurobi_log(log_dir, subproblem_index, iteration)
     return joinpath(sp_dir, "iter_$(lpad(iteration, 6, '0')).log")
 end
 
+function _benders_regularization_rhs(lower_bound, best_upper_bound, alpha)
+    return max(
+        lower_bound + alpha * (best_upper_bound - lower_bound),
+        lower_bound,
+    )
+end
+
+function _benders_regularize_master!(optimizer, root_object, lower_bound)
+    PlasmoBenders.get_regularize_lbs(optimizer)[root_object] = lower_bound
+    alpha = PlasmoBenders.get_regularize_param(optimizer)
+    best_upper_bound =
+        PlasmoBenders.get_regularize_best_ub(optimizer)[root_object]
+    rhs = _benders_regularization_rhs(lower_bound, best_upper_bound, alpha)
+    original_objective =
+        PlasmoBenders.get_regularize_objective_function(optimizer)[root_object]
+
+    regularization_seconds = @elapsed PlasmoBenders._regularize_pass!(
+        optimizer,
+        root_object,
+    )
+    candidate_objective = JuMP.value(root_object, original_objective)
+    return (
+        alpha = alpha,
+        rhs = rhs,
+        candidate_objective = candidate_objective,
+        regularization_seconds = regularization_seconds,
+    )
+end
+
 function _benders_local_variable(lgraph, variable)
     if variable isa Plasmo.RemoteVariableRef
         proxy = Plasmo._convert_remote_to_proxy(
@@ -596,6 +625,9 @@ function run_benders_by_worker!(
     optimizer.ext["bounded_iteration_timings"] = bounded_timings
     optimizer.ext["bounded_subproblem_diagnostics"] = Any[]
     previous_values = Dict{NTuple{5, String}, Float64}()
+    regularization_enabled = PlasmoBenders.get_regularize(optimizer)
+    regularization_alpha = regularization_enabled ?
+        PlasmoBenders.get_regularize_param(optimizer) : missing
 
     worker_groups = Dict{Int, Vector{NamedTuple}}()
     for index in 2:length(optimizer.solve_order)
@@ -617,6 +649,10 @@ function run_benders_by_worker!(
     end
 
     while optimizer.current_iter < optimizer.max_iters
+        if regularization_enabled
+            PlasmoBenders._init_regularize_bounds!(optimizer)
+        end
+
         root_object = optimizer.solve_order[1]
         root_start = time()
         root_iteration = optimizer.current_iter + 1
@@ -645,6 +681,20 @@ function run_benders_by_worker!(
         root_objective = JuMP.objective_value(root_object)
         lower_bound = root_objective
         PlasmoBenders._save_subproblem_objective!(optimizer, root_object)
+        regularization_rhs = missing
+        regularization_seconds = 0.0
+        regularized_master_objective = root_objective
+        if regularization_enabled
+            regularization = _benders_regularize_master!(
+                optimizer,
+                root_object,
+                lower_bound,
+            )
+            regularization_rhs = regularization.rhs
+            regularization_seconds = regularization.regularization_seconds
+            regularized_master_objective = regularization.candidate_objective
+        end
+
         master_rows, investment_cost, theta_value =
             _benders_master_trajectory_snapshot(
                 root_object,
@@ -658,12 +708,16 @@ function run_benders_by_worker!(
         )
 
         for object in optimizer.solve_order_dict[root_object]
-            comp_vars = optimizer.comp_vars[object]
-            primals = PlasmoBenders._get_variable_values(root_object, comp_vars)
-            optimizer.primal_iters[object] = reshape(copy(primals), :, 1)
+            if !regularization_enabled
+                comp_vars = optimizer.comp_vars[object]
+                primals = PlasmoBenders._get_variable_values(root_object, comp_vars)
+                optimizer.primal_iters[object] = reshape(copy(primals), :, 1)
+            end
         end
-        optimizer.last_solutions[root_object] =
-            PlasmoBenders._get_object_last_solutions(root_object)
+        if !regularization_enabled
+            optimizer.last_solutions[root_object] =
+                PlasmoBenders._get_object_last_solutions(root_object)
+        end
 
         worker_timings = Dict{Int, NamedTuple}()
         worker_batch_start = time()
@@ -716,7 +770,25 @@ function run_benders_by_worker!(
                     optimizer.subgraph_objectives[object] =
                         feasible ? objective : Inf
 
-                    optimizer.dual_iters[object] = reshape(copy(duals), :, 1)
+                    if regularization_enabled
+                        optimizer.dual_iters[object] = hcat(
+                            optimizer.dual_iters[object],
+                            reshape(copy(duals), :, 1),
+                        )
+                        if feasible
+                            PlasmoBenders.get_regularize_lbs(optimizer)[object] =
+                                objective
+                            PlasmoBenders.get_regularize_ubs(optimizer)[object] =
+                                objective
+                        else
+                            PlasmoBenders.get_regularize_lbs(optimizer)[object] =
+                                -Inf
+                            PlasmoBenders.get_regularize_ubs(optimizer)[object] =
+                                Inf
+                        end
+                    else
+                        optimizer.dual_iters[object] = reshape(copy(duals), :, 1)
+                    end
                     push!(optimizer.phis[object], objective)
 
                     push!(
@@ -844,6 +916,7 @@ function run_benders_by_worker!(
                 worker_solver_seconds = worker_solver_seconds,
                 worker_overhead_seconds = worker_overhead_seconds,
                 cut_seconds = cut_seconds,
+                regularization_seconds = regularization_seconds,
                 workers = worker_timings,
             ),
         )
@@ -878,6 +951,12 @@ function run_benders_by_worker!(
                 "lower_bound",
                 "upper_bound",
                 "best_upper_bound",
+                "regularization_enabled",
+                "regularization_param",
+                "regularization_cap_active",
+                "regularization_rhs",
+                "regularization_seconds",
+                "regularized_master_objective",
             ),
             [(
                 optimizer.current_iter,
@@ -888,10 +967,18 @@ function run_benders_by_worker!(
                 lower_bound,
                 upper_bound,
                 optimizer.best_upper_bound,
+                regularization_enabled,
+                regularization_alpha,
+                regularization_enabled && isfinite(regularization_rhs),
+                regularization_rhs,
+                regularization_seconds,
+                regularized_master_objective,
             )],
         )
 
         if output
+            regularization_output = regularization_enabled ?
+                "REG=$(round(regularization_seconds; digits=3))s " : ""
             println(
                 "Benders iteration=$(optimizer.current_iter) ",
                 "MP=$(round(root_solve_time; digits=3))s ",
@@ -899,6 +986,7 @@ function run_benders_by_worker!(
                 "LB=$(round(lower_bound; digits=6)) ",
                 "UB=$(round(optimizer.best_upper_bound; digits=6)) ",
                 "gap=$(round(gap; digits=8)) ",
+                regularization_output,
                 "cuts=$(round(cut_seconds; digits=3))s ",
                 "total=$(round(iteration_seconds; digits=3))s",
             )
