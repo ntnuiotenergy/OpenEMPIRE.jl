@@ -221,6 +221,8 @@ println("\n=== Creating Benders algorithm ===")
 max_iters = 100000
 tolerance = 1e-6
 multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
+
+# Inequality cut 
 energy_adequacy_enabled = parse(
     Bool,
     get(ENV, "BENDERS_ENERGY_ADEQUACY", "true"),
