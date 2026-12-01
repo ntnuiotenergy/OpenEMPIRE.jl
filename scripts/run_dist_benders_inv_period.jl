@@ -213,7 +213,8 @@ benders_solver = optimizer_with_attributes(
     "Method" => 1,       # Dual simplex
     "Presolve" => 2,    # Automatic presolve   
     "Threads" => 1,      # Single-threaded
-    "Seed" => 0          # Fixed default seed
+    "Seed" => 0,         # Fixed default seed
+    "Crossover" => 0    # No crossover
 )
 
 
