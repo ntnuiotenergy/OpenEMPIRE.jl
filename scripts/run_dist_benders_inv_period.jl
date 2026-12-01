@@ -202,6 +202,12 @@ max_iters = 100000
 tolerance = 1e-6
 multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 
+# Inequality cut 
+energy_adequacy_enabled = parse(
+    Bool,
+    get(ENV, "BENDERS_ENERGY_ADEQUACY", "true"),
+)
+
 # Regularization configuration
 regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
 regularize_param = 0.5
@@ -233,6 +239,23 @@ benders = PlasmoBenders.BendersAlgorithm(
 )
 
 println("Benders algorithm created successfully.")
+println("System-wide energy adequacy inequalities: ", energy_adequacy_enabled)
+if energy_adequacy_enabled
+    energy_adequacy_subproblem_mapping = [
+        (sp, scenario_index, child_index)
+        for (child_index, sp) in enumerate(strat_periods(periods))
+        for scenario_index in
+            1:length(opscenarios(first(repr_periods(sp))))
+    ]
+    OpenEMPIRE.configure_benders_energy_adequacy!(
+        benders,
+        master,
+        energy_adequacy_subproblem_mapping,
+        sets,
+        params,
+        discounter,
+    )
+end
 
 # ---------------------------------------------------------
 # 4. Run Benders
@@ -491,6 +514,11 @@ write_benders_run_metadata(
     number_of_scenarios = number_of_scenarios,
     multicut = multicut,
     parallelize_benders = parallelize_benders,
+    energy_adequacy = Dict{String, Any}(
+        "enabled" => energy_adequacy_enabled,
+        "formulation" => energy_adequacy_enabled ?
+            "cyclic_representative_period_shortage_epigraph" : nothing,
+    ),
     max_iters = max_iters,
     regularization = Dict{String, Any}(
         "enabled" => PlasmoBenders.get_regularize(benders),

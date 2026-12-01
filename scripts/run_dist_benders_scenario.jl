@@ -261,10 +261,14 @@ benders = PlasmoBenders.BendersAlgorithm(
 println("Benders algorithm created successfully.")
 println("System-wide energy adequacy inequalities: ", energy_adequacy_enabled)
 if energy_adequacy_enabled
+    energy_adequacy_subproblem_mapping = [
+        (sp, scenario_index, child_index)
+        for (child_index, (sp, scenario_index, _)) in enumerate(scenario_nodes)
+    ]
     OpenEMPIRE.configure_benders_energy_adequacy!(
         benders,
         master,
-        scenario_nodes,
+        energy_adequacy_subproblem_mapping,
         sets,
         params,
         discounter,

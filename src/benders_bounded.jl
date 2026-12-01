@@ -653,7 +653,7 @@ const BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER = (
 function configure_benders_energy_adequacy!(
     optimizer,
     master_node,
-    scenario_nodes,
+    scenario_subproblem_mapping,
     sets,
     par,
     discounter,
@@ -662,20 +662,32 @@ function configure_benders_energy_adequacy!(
     child_objects = optimizer.solve_order_dict[root_object]
     theta_vars = optimizer.ext["theta_vars"][root_object]
 
-    length(child_objects) == length(scenario_nodes) ||
-        error("Energy-adequacy metadata does not match the Benders child count")
     length(theta_vars) == length(child_objects) ||
         error("Energy-adequacy theta count does not match the Benders child count")
+    isempty(scenario_subproblem_mapping) &&
+        error("Energy-adequacy metadata contains no subproblem scenarios")
+
+    theta_indices = Int[mapping[3] for mapping in scenario_subproblem_mapping]
+    all(index -> 1 <= index <= length(child_objects), theta_indices) ||
+        error("Energy-adequacy metadata references an invalid Benders child")
+    sort!(unique(theta_indices)) == collect(eachindex(child_objects)) ||
+        error("Energy-adequacy metadata does not cover every Benders child")
 
     variable_type = Plasmo.variable_type(root_object)
     capacity_variables = variable_type[]
     capacity_variable_indices = Dict{variable_type, Int}()
     records = NamedTuple[]
 
-    for (child_index, (sp, scenario_index, _)) in enumerate(scenario_nodes)
+    for (sp, scenario_index, child_index) in scenario_subproblem_mapping
         representative_periods = collect(repr_periods(sp))
         for (representative_period_index, representative_period) in
             enumerate(representative_periods)
+            scenario_count = length(opscenarios(representative_period))
+            1 <= scenario_index <= scenario_count ||
+                error(
+                    "Energy-adequacy scenario index $scenario_index is invalid " *
+                    "for representative period $representative_period_index",
+                )
             scenario_times = collect(opscenarios(representative_period)[scenario_index])
             isempty(scenario_times) &&
                 error("Energy-adequacy representative period has no operational times")
