@@ -2,6 +2,8 @@ using Gurobi
 
 const _BOUNDED_WORKER_FORWARD_CACHE = Dict{Int, Tuple{Any, Any}}()
 const BENDERS_GUROBI_LOG_ITERATIONS = 50
+const BENDERS_MASTER_THREAD_THRESHOLD_SECONDS = 30.0
+const BENDERS_MASTER_THREADS_AFTER_THRESHOLD = 4
 
 function benders_live_log_dir()
     configured = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", "")
@@ -1252,6 +1254,7 @@ function run_benders_by_worker!(
     optimizer.ext["bounded_subproblem_diagnostics"] = Any[]
     previous_values = Dict{NTuple{5, String}, Float64}()
     regularization_enabled = PlasmoBenders.get_regularize(optimizer)
+    master_threads_increased = false
     regularization_alpha = regularization_enabled ?
         PlasmoBenders.get_regularize_param(optimizer) : missing
 
@@ -1679,6 +1682,17 @@ function run_benders_by_worker!(
                 rows_after_cut_generation,
             )],
         )
+
+        if !master_threads_increased &&
+           root_solve_time >= BENDERS_MASTER_THREAD_THRESHOLD_SECONDS
+            JuMP.set_optimizer_attribute(
+                root_object,
+                "Threads",
+                BENDERS_MASTER_THREADS_AFTER_THRESHOLD,
+            )
+            master_threads_increased = true
+            @info "Increasing master Gurobi threads for subsequent iterations" iteration = optimizer.current_iter root_solve_seconds = root_solve_time threads = BENDERS_MASTER_THREADS_AFTER_THRESHOLD
+        end
 
         if output
             regularization_output = regularization_enabled ?
