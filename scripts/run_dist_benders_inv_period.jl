@@ -209,7 +209,7 @@ energy_adequacy_enabled = parse(
 )
 
 # Regularization configuration
-regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
+regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "false"))
 regularize_param = 0.5
 warm_start = false
 
