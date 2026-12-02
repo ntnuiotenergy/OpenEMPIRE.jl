@@ -809,6 +809,53 @@ end
     @test !haskey(root, :_reg_con)
 end
 
+@testset "Aggregated Benders cuts add one master row" begin
+    for multicut in (false, true)
+        solver = optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)
+        graph = Plasmo.OptiGraph()
+        Plasmo.set_optimizer(graph, solver)
+        @optinode(graph, nodes[1:3])
+        @variable(nodes[1], investment >= 0)
+        @objective(nodes[1], Min, investment)
+        @variable(nodes[2], operation_a >= 0)
+        @objective(nodes[2], Min, 10 * operation_a)
+        @variable(nodes[3], operation_b >= 0)
+        @objective(nodes[3], Min, 20 * operation_b)
+        @linkconstraint(graph, nodes[1][:investment] + nodes[2][:operation_a] >= 5)
+        @linkconstraint(graph, nodes[1][:investment] + nodes[3][:operation_b] >= 8)
+        Plasmo.apply_partition!(graph, Plasmo.Partition(graph, [1, 2, 3]))
+        Plasmo.set_optimizer(graph, HiGHS.Optimizer)
+        Plasmo.set_to_node_objectives(graph)
+
+        subgraphs = Plasmo.local_subgraphs(graph)
+        for subgraph in subgraphs
+            Plasmo.set_to_node_objectives(subgraph)
+            Plasmo.set_optimizer(subgraph, solver)
+        end
+        optimizer = PlasmoBenders.BendersAlgorithm(
+            graph,
+            subgraphs[1];
+            solver = HiGHS.Optimizer,
+            multicut = multicut,
+        )
+
+        for (index, child) in enumerate(optimizer.solve_order[2:end])
+            n_complicating = length(optimizer.comp_vars[child])
+            optimizer.primal_iters[child] = zeros(n_complicating, 1)
+            optimizer.dual_iters[child] = ones(n_complicating, 1)
+            optimizer.phis[child] = [Float64(index)]
+        end
+
+        root = optimizer.solve_order[1]
+        rows_before = OpenEMPIRE._benders_regularization_row_count(root)
+        OpenEMPIRE._add_openempire_benders_cuts!(optimizer)
+        rows_added =
+            OpenEMPIRE._benders_regularization_row_count(root) - rows_before
+
+        @test rows_added == (multicut ? 2 : 1)
+    end
+end
+
 @testset "Remote regularization cap cleanup" begin
     graph = Plasmo.RemoteOptiGraph(
         name = :remote_regularization_cleanup_test,

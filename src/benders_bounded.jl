@@ -632,6 +632,45 @@ function _benders_regularize_master!(optimizer, root_object, lower_bound)
     )
 end
 
+function _add_openempire_benders_cuts!(optimizer)
+    if PlasmoBenders.get_multicut(optimizer)
+        return PlasmoBenders._add_Benders_cuts!(optimizer)
+    end
+
+    for last_object in optimizer.solve_order
+        next_objects = optimizer.solve_order_dict[last_object]
+        isempty(next_objects) && continue
+
+        variable_type = Plasmo.variable_type(last_object)
+        aggregate_rhs = JuMP.GenericAffExpr{Float64, variable_type}(0.0)
+        for object in next_objects
+            comp_vars = optimizer.comp_vars[object]
+            phi = last(optimizer.phis[object])
+            primals = optimizer.primal_iters[object][:, end]
+            duals = optimizer.dual_iters[object][:, end]
+
+            JuMP.add_to_expression!(aggregate_rhs, phi)
+            for index in eachindex(comp_vars)
+                JuMP.add_to_expression!(
+                    aggregate_rhs,
+                    duals[index] * (comp_vars[index] - primals[index]),
+                )
+            end
+        end
+
+        theta_vars = PlasmoBenders._get_theta(optimizer, last_object)
+        theta_expression = sum(theta_vars)
+        PlasmoBenders._add_cut_constraint!(
+            optimizer,
+            last_object,
+            theta_expression,
+            aggregate_rhs,
+        )
+    end
+
+    return nothing
+end
+
 const BENDERS_ENERGY_ADEQUACY_DIAGNOSTIC_HEADER = (
     "iteration",
     "subproblem_index",
@@ -1538,7 +1577,7 @@ function run_benders_by_worker!(
         rows_before_cut_generation =
             _benders_regularization_row_count(root_object)
         cut_start = time()
-        PlasmoBenders._add_Benders_cuts!(optimizer)
+        _add_openempire_benders_cuts!(optimizer)
         cut_seconds = time() - cut_start
         rows_after_cut_generation =
             _benders_regularization_row_count(root_object)
