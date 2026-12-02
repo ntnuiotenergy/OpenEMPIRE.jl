@@ -199,7 +199,7 @@ parallelize_benders = requested_parallelize_benders
 println("\n=== Creating Benders algorithm ===")
 
 max_iters = 100000
-tolerance = 1e-6
+tolerance = 1e-5
 multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 
 # Inequality cut 
