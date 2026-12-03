@@ -147,7 +147,7 @@ multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 parallelize_benders = false
 
 # Regularization configuration
-regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "false"))
+regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
 regularize_param = 0.5
 warm_start = false
 

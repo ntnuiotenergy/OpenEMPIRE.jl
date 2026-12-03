@@ -162,7 +162,7 @@ parallelize_benders = false
 tolerance = 1e-5
 
 # Regularization configuration
-regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "false"))
+regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
 regularize_param = 0.5
 warm_start = false
 
