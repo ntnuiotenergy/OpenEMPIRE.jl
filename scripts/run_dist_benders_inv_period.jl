@@ -219,7 +219,7 @@ multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 # Inequality cut 
 energy_adequacy_enabled = parse(
     Bool,
-    get(ENV, "BENDERS_ENERGY_ADEQUACY", "true"),
+    get(ENV, "BENDERS_ENERGY_ADEQUACY", "false"),
 )
 
 # Regularization configuration
