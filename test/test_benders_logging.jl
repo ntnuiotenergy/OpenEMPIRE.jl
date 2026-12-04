@@ -119,6 +119,74 @@ end
     end
 end
 
+@testset "Worker-parallel Benders setup" begin
+    project_dir = dirname(Base.active_project())
+    worker_ids = addprocs(2; exeflags = "--project=$project_dir")
+
+    try
+        @everywhere using OpenEMPIRE, JuMP, Plasmo, HiGHS
+
+        graph = Plasmo.RemoteOptiGraph(
+            name = :parallel_setup_graph,
+            worker = myid(),
+        )
+        master_graph = Plasmo.RemoteOptiGraph(
+            name = :parallel_setup_master,
+            worker = myid(),
+        )
+        master = Plasmo.add_node(master_graph)
+        @variable(master, installed_capacity >= 0)
+        @objective(master, Min, installed_capacity)
+        Plasmo.set_to_node_objectives(master_graph)
+        Plasmo.add_subgraph(graph, master_graph)
+
+        scenario_graphs = Plasmo.RemoteOptiGraph[]
+        for scenario_index in 1:2
+            worker_id = worker_ids[scenario_index]
+            scenario_graph = Plasmo.RemoteOptiGraph(
+                name = Symbol("parallel_setup_scenario_$(scenario_index)"),
+                worker = worker_id,
+            )
+            scenario_node = Plasmo.add_node(scenario_graph)
+            @variable(scenario_node, generation >= 0)
+            @objective(scenario_node, Min, generation)
+            Plasmo.set_to_node_objectives(scenario_graph)
+            Plasmo.add_subgraph(graph, scenario_graph)
+            @linkconstraint(
+                graph,
+                generation <= master[:installed_capacity],
+            )
+            push!(scenario_graphs, scenario_graph)
+        end
+
+        optimizer = OpenEMPIRE.create_parallel_scenario_benders_algorithm(
+            graph,
+            master_graph;
+            solver = optimizer_with_attributes(
+                HiGHS.Optimizer,
+                "output_flag" => false,
+            ),
+            max_iters = 10,
+            tol = 1e-8,
+            multicut = false,
+            regularize = false,
+            regularize_param = 0.5,
+            warm_start = false,
+        )
+
+        @test length(optimizer.solve_order) == 3
+        @test optimizer.solve_order[1] == master_graph
+        for scenario_graph in scenario_graphs
+            @test length(optimizer.comp_vars[scenario_graph]) == 1
+            @test length(optimizer.var_copy_map[scenario_graph]) == 1
+        end
+        PlasmoBenders.run_algorithm!(optimizer; output = false)
+        @test optimizer.status == JuMP.MOI.OPTIMAL
+    finally
+        rmprocs(worker_ids)
+    end
+end
+
 function _energy_adequacy_benders_fixture(multicut, regularize, enabled)
     periods = OpenEMPIRE.create_timestruct(
         1,

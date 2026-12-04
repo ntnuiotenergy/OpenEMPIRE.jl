@@ -1239,6 +1239,207 @@ function _optimize_remote_graph_forward_batch(
     end
 end
 
+function _benders_remote_graph_groups(graphs)
+    groups = Dict{Int, Vector{Any}}()
+    for graph in graphs
+        push!(get!(groups, graph.worker, Any[]), graph)
+    end
+    return groups
+end
+
+function create_parallel_scenario_benders_algorithm(
+    graph::Plasmo.RemoteOptiGraph,
+    root_object::Plasmo.RemoteOptiGraph;
+    solver,
+    max_iters::Int,
+    tol::Float64,
+    multicut::Bool,
+    regularize::Bool,
+    regularize_param::Real,
+    warm_start::Bool,
+)
+    root_object in Plasmo.local_subgraphs(graph) ||
+        error("root_object is not defined in the graph")
+
+    for (index, subgraph) in enumerate(Plasmo.local_subgraphs(graph))
+        JuMP.objective_sense(subgraph) == JuMP.MOI.MIN_SENSE ||
+            error("Benders subgraph $index must have a minimization objective")
+    end
+
+    println("Initializing BendersAlgorithm with worker-parallel setup...")
+    flush(stdout)
+    initialization_start = time()
+
+    optimizer_type = PlasmoBenders.BendersAlgorithm{
+        typeof(graph),
+        Plasmo.variable_type(graph),
+    }
+    optimizer = optimizer_type()
+    optimizer.graph = graph
+    optimizer.root_object = root_object
+    optimizer.max_iters = max_iters
+    optimizer.time_limit = Inf
+    optimizer.tol = tol
+    optimizer.M = 0.0
+    optimizer.feasibility_map[root_object] = true
+
+    optimizer.options.strengthened = false
+    optimizer.options.multicut = multicut
+    optimizer.options.feasibility_cuts = false
+    optimizer.options.regularize = regularize
+    optimizer.options.sequential_backward_pass = false
+    optimizer.options.parallelize_benders = false
+    optimizer.options.parallelize_forward = false
+    optimizer.options.parallelize_backward = false
+    optimizer.options.add_slacks = false
+    optimizer.options.warm_start = warm_start && !regularize
+    optimizer.options.relaxed_init_cuts = false
+    optimizer.options.regularize_param = regularize_param
+
+    regularize && !(0 <= regularize_param <= 1) &&
+        error("regularize_param must be in [0, 1]")
+
+    JuMP.set_optimizer(graph, solver)
+    subgraphs = PlasmoBenders._get_objects(graph)
+    worker_groups = _benders_remote_graph_groups(subgraphs)
+
+    worker_is_mip = Dict{Int, Bool}()
+    @sync for (worker_id, worker_subgraphs) in worker_groups
+        @async begin
+            worker_mip = false
+            for subgraph in worker_subgraphs
+                JuMP.set_optimizer(subgraph, solver)
+                subgraph == root_object && continue
+                worker_mip |= PlasmoBenders._check_is_MIP(subgraph)
+            end
+            worker_is_mip[worker_id] = worker_mip
+        end
+    end
+    optimizer.is_MIP = any(values(worker_is_mip))
+
+    node_type = Plasmo.node_type(graph)
+    node_to_graph = Dict{node_type, typeof(graph)}()
+    worker_node_maps = Dict{Int, Dict{node_type, typeof(graph)}}()
+    @sync for (worker_id, worker_subgraphs) in worker_groups
+        @async begin
+            worker_node_map = Dict{node_type, typeof(graph)}()
+            for subgraph in worker_subgraphs, node in Plasmo.all_nodes(subgraph)
+                worker_node_map[node] = subgraph
+            end
+            worker_node_maps[worker_id] = worker_node_map
+        end
+    end
+    for worker_node_map in values(worker_node_maps)
+        merge!(node_to_graph, worker_node_map)
+    end
+
+    edge_type = Plasmo.edge_type(graph)
+    optimizer.ext["node_to_graph"] = node_to_graph
+    optimizer.ext["theta_vars"] = Dict{typeof(graph), Vector{Plasmo.variable_type(graph)}}()
+    optimizer.ext["is_overlapped"] = false
+    optimizer.ext["incident_edges"] = Dict{typeof(graph), Vector{edge_type}}()
+    optimizer.ext["incident_edges"][root_object] =
+        Plasmo.incident_edges(optimizer, graph, root_object)
+
+    push!(optimizer.solve_order, root_object)
+    optimizer.subgraph_objectives[root_object] = 0.0
+    PlasmoBenders._add_second_object!(optimizer, false)
+
+    while !isempty(optimizer.ext["search_next"])
+        frontier = copy(optimizer.ext["search_next"])
+        frontier_groups = _benders_remote_graph_groups(frontier)
+
+        worker_edges = Dict{Int, Dict{typeof(graph), Vector{edge_type}}}()
+        @sync for (worker_id, worker_subgraphs) in frontier_groups
+            @async begin
+                edges_by_subgraph = Dict{typeof(graph), Vector{edge_type}}()
+                for subgraph in worker_subgraphs
+                    edges_by_subgraph[subgraph] =
+                        Plasmo.incident_edges(optimizer, graph, subgraph)
+                end
+                worker_edges[worker_id] = edges_by_subgraph
+            end
+        end
+        for edges_by_subgraph in values(worker_edges), (subgraph, edges) in edges_by_subgraph
+            optimizer.ext["incident_edges"][subgraph] = edges
+        end
+
+        @sync for (worker_id, worker_subgraphs) in frontier_groups
+            @async begin
+                for subgraph in worker_subgraphs
+                    parent = optimizer.parent_objects[subgraph]
+                    optimizer.subgraph_objectives[subgraph] = 0.0
+                    PlasmoBenders._add_complicating_variables!(
+                        optimizer,
+                        parent,
+                        subgraph,
+                        false,
+                        optimizer.options.slack_penalty,
+                    )
+                    optimizer.feasibility_map[subgraph] = true
+                end
+            end
+        end
+
+        for subgraph in frontier
+            PlasmoBenders._add_next_object!(
+                optimizer,
+                optimizer.parent_objects[subgraph],
+                subgraph,
+                false,
+            )
+        end
+    end
+
+    PlasmoBenders._check_two_stage_tree(optimizer)
+    length(intersect(PlasmoBenders._get_objects(optimizer), optimizer.solve_order)) ==
+        length(PlasmoBenders._get_objects(optimizer)) ||
+        error("Benders solve order does not cover every graph subproblem")
+
+    worker_variable_data = Dict{Int, Dict{typeof(graph), Any}}()
+    @sync for (worker_id, worker_subgraphs) in worker_groups
+        @async begin
+            subgraph_data = Dict{typeof(graph), Any}()
+            for subgraph in worker_subgraphs
+                variables = JuMP.all_variables(subgraph)
+                binary = PlasmoBenders._get_binary_bool_vector(subgraph)
+                integer = PlasmoBenders._get_integer_bool_vector(subgraph)
+                subgraph_data[subgraph] = (variables, binary, integer)
+            end
+            worker_variable_data[worker_id] = subgraph_data
+        end
+    end
+
+    variable_data = Dict{typeof(graph), Any}()
+    for subgraph_data in values(worker_variable_data)
+        merge!(variable_data, subgraph_data)
+    end
+    for subgraph in optimizer.solve_order
+        variables, binary, integer = variable_data[subgraph]
+        variable_solution_map = Dict{Plasmo.variable_type(graph), Int}()
+        binary_map = Dict{Plasmo.variable_type(graph), Float64}()
+        integer_map = Dict{Plasmo.variable_type(graph), Float64}()
+        for (index, variable) in enumerate(variables)
+            variable_solution_map[variable] = index
+            optimizer.var_to_graph_map[variable] = subgraph
+            binary[index] && (binary_map[variable] = 0.0)
+            integer[index] && (integer_map[variable] = 0.0)
+        end
+        optimizer.var_solution_map[subgraph] = variable_solution_map
+        optimizer.binary_map[subgraph] = binary_map
+        optimizer.integer_map[subgraph] = integer_map
+        optimizer.last_solutions[subgraph] = zeros(length(variables))
+    end
+
+    if regularize
+        PlasmoBenders._construct_regularize!(optimizer)
+    end
+
+    optimizer.time_init += time() - initialization_start
+    println("BendersAlgorithm initialized with worker-parallel setup.")
+    return optimizer
+end
+
 function run_benders_by_worker!(
     optimizer;
     output = true,

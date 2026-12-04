@@ -245,7 +245,7 @@ benders_solver = optimizer_with_attributes(
 
 
 
-benders = PlasmoBenders.BendersAlgorithm(
+benders = OpenEMPIRE.create_parallel_scenario_benders_algorithm(
     graph,
     master_graph;
     solver = benders_solver,
