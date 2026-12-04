@@ -655,6 +655,23 @@ end
     @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 1.0) ≈ 30.0
 end
 
+@testset "Regularization accepts solved statuses with feasible primals" begin
+    for status in (JuMP.MOI.OPTIMAL, JuMP.MOI.LOCALLY_SOLVED)
+        @test OpenEMPIRE._benders_check_regularization_status(
+            status,
+            JuMP.MOI.FEASIBLE_POINT,
+        ) === nothing
+    end
+    @test_throws ErrorException OpenEMPIRE._benders_check_regularization_status(
+        JuMP.MOI.NUMERICAL_ERROR,
+        JuMP.MOI.FEASIBLE_POINT,
+    )
+    @test_throws ErrorException OpenEMPIRE._benders_check_regularization_status(
+        JuMP.MOI.LOCALLY_SOLVED,
+        JuMP.MOI.NO_SOLUTION,
+    )
+end
+
 @testset "Regularized energy-adequacy diagnostics use the candidate snapshot" begin
     previous_log_dir = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", nothing)
     mktempdir() do log_dir

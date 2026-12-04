@@ -504,6 +504,17 @@ function _benders_restore_regularization_state!(
     return nothing
 end
 
+function _benders_check_regularization_status(status, primal_status)
+    status in (JuMP.MOI.OPTIMAL, JuMP.MOI.LOCALLY_SOLVED) ||
+        error("Regularization master solve terminated with status $status")
+    primal_status == JuMP.MOI.FEASIBLE_POINT ||
+        error(
+            "Regularization master solve terminated with status $status " *
+            "but returned primal status $primal_status",
+        )
+    return nothing
+end
+
 function _benders_regularize_pass!(optimizer, root_object, rhs)
     haskey(root_object, :_reg_con) &&
         error("Regularization cap was present before the regularization pass")
@@ -546,8 +557,8 @@ function _benders_regularize_pass!(optimizer, root_object, rhs)
         )
         optimizer.time_root_problem_solve += solve_seconds
         status = JuMP.termination_status(root_object)
-        status == JuMP.MOI.OPTIMAL ||
-            error("Regularization master solve terminated with status $status")
+        primal_status = JuMP.primal_status(root_object)
+        _benders_check_regularization_status(status, primal_status)
 
         candidate_objective = JuMP.value(root_object, original_objective)
         objective_without_theta =
