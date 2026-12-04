@@ -5,6 +5,26 @@ const BENDERS_GUROBI_LOG_ITERATIONS = 50
 const BENDERS_MASTER_THREAD_THRESHOLD_SECONDS = 30.0
 const BENDERS_MASTER_THREADS_AFTER_THRESHOLD = 4
 
+function _benders_initialization_log(
+    phase,
+    event;
+    worker_id = nothing,
+    subproblem = nothing,
+    elapsed_seconds = nothing,
+    detail = nothing,
+)
+    timestamp = Dates.format(Dates.now(), dateformat"yyyy-mm-ddTHH:MM:SS.sss")
+    fields = ["[$timestamp local] BENDERS_INIT", "phase=$phase", "event=$event"]
+    worker_id === nothing || push!(fields, "worker=$worker_id")
+    subproblem === nothing || push!(fields, "subproblem=$subproblem")
+    elapsed_seconds === nothing ||
+        push!(fields, "elapsed_seconds=$(round(elapsed_seconds; digits = 3))")
+    detail === nothing || push!(fields, "detail=$detail")
+    println(join(fields, " "))
+    flush(stdout)
+    return nothing
+end
+
 function benders_live_log_dir()
     configured = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", "")
     if !isempty(configured)
@@ -1057,10 +1077,40 @@ function _bounded_worker_forward_state(job)
         job.var_copies === nothing &&
             error("Missing variable proxies when initializing worker subproblem cache")
 
+        localization_start = time()
+        _benders_initialization_log(
+            "first_iteration_graph_localization",
+            "start";
+            worker_id = job.worker_id,
+            subproblem = job.index,
+        )
         lgraph = Plasmo.local_graph(job.darray)
+        _benders_initialization_log(
+            "first_iteration_graph_localization",
+            "complete";
+            worker_id = job.worker_id,
+            subproblem = job.index,
+            elapsed_seconds = time() - localization_start,
+        )
+
+        proxy_conversion_start = time()
+        _benders_initialization_log(
+            "first_iteration_proxy_conversion",
+            "start";
+            worker_id = job.worker_id,
+            subproblem = job.index,
+            detail = "variables=$(length(job.var_copies))",
+        )
         lvar_copies = Plasmo._convert_proxy_to_local(
             lgraph,
             job.var_copies,
+        )
+        _benders_initialization_log(
+            "first_iteration_proxy_conversion",
+            "complete";
+            worker_id = job.worker_id,
+            subproblem = job.index,
+            elapsed_seconds = time() - proxy_conversion_start,
         )
         state = (lgraph, lvar_copies)
         _BOUNDED_WORKER_FORWARD_CACHE[job.index] = state
@@ -1090,6 +1140,7 @@ function _optimize_remote_graph_forward_batch(
             (
                 index = job.index,
                 iteration = optimizer.current_iter + 1,
+                worker_id = worker,
                 darray = job.darray,
                 var_copies = job.var_copies,
                 last_primals = last_primals,
@@ -1107,6 +1158,7 @@ function _optimize_remote_graph_forward_batch(
             (
                 index = job.index,
                 iteration = optimizer.current_iter + 1,
+                worker_id = worker,
                 last_primals = last_primals,
                 strategic_period = get(
                     subproblem_metadata,
@@ -1269,6 +1321,7 @@ function create_parallel_scenario_benders_algorithm(
     println("Initializing BendersAlgorithm with worker-parallel setup...")
     flush(stdout)
     initialization_start = time()
+    _benders_initialization_log("benders_constructor_internal", "start")
 
     optimizer_type = PlasmoBenders.BendersAlgorithm{
         typeof(graph),
@@ -1306,6 +1359,13 @@ function create_parallel_scenario_benders_algorithm(
     worker_is_mip = Dict{Int, Bool}()
     @sync for (worker_id, worker_subgraphs) in worker_groups
         @async begin
+            worker_optimizer_setup_start = time()
+            _benders_initialization_log(
+                "benders_worker_optimizer_setup",
+                "start";
+                worker_id,
+                detail = "subgraphs=$(length(worker_subgraphs))",
+            )
             worker_mip = false
             for subgraph in worker_subgraphs
                 JuMP.set_optimizer(subgraph, solver)
@@ -1313,6 +1373,12 @@ function create_parallel_scenario_benders_algorithm(
                 worker_mip |= PlasmoBenders._check_is_MIP(subgraph)
             end
             worker_is_mip[worker_id] = worker_mip
+            _benders_initialization_log(
+                "benders_worker_optimizer_setup",
+                "complete";
+                worker_id,
+                elapsed_seconds = time() - worker_optimizer_setup_start,
+            )
         end
     end
     optimizer.is_MIP = any(values(worker_is_mip))
@@ -1322,11 +1388,19 @@ function create_parallel_scenario_benders_algorithm(
     worker_node_maps = Dict{Int, Dict{node_type, typeof(graph)}}()
     @sync for (worker_id, worker_subgraphs) in worker_groups
         @async begin
+            worker_node_map_start = time()
             worker_node_map = Dict{node_type, typeof(graph)}()
             for subgraph in worker_subgraphs, node in Plasmo.all_nodes(subgraph)
                 worker_node_map[node] = subgraph
             end
             worker_node_maps[worker_id] = worker_node_map
+            _benders_initialization_log(
+                "benders_worker_node_mapping",
+                "complete";
+                worker_id,
+                elapsed_seconds = time() - worker_node_map_start,
+                detail = "nodes=$(length(worker_node_map))",
+            )
         end
     end
     for worker_node_map in values(worker_node_maps)
@@ -1341,10 +1415,18 @@ function create_parallel_scenario_benders_algorithm(
     optimizer.ext["incident_edges"][root_object] =
         Plasmo.incident_edges(optimizer, graph, root_object)
 
+    root_setup_start = time()
+    _benders_initialization_log("benders_root_setup", "start")
     push!(optimizer.solve_order, root_object)
     optimizer.subgraph_objectives[root_object] = 0.0
     PlasmoBenders._add_second_object!(optimizer, false)
+    _benders_initialization_log(
+        "benders_root_setup",
+        "complete";
+        elapsed_seconds = time() - root_setup_start,
+    )
 
+    solve_order_start = time()
     while !isempty(optimizer.ext["search_next"])
         frontier = copy(optimizer.ext["search_next"])
         frontier_groups = _benders_remote_graph_groups(frontier)
@@ -1352,12 +1434,20 @@ function create_parallel_scenario_benders_algorithm(
         worker_edges = Dict{Int, Dict{typeof(graph), Vector{edge_type}}}()
         @sync for (worker_id, worker_subgraphs) in frontier_groups
             @async begin
+                edge_scan_start = time()
                 edges_by_subgraph = Dict{typeof(graph), Vector{edge_type}}()
                 for subgraph in worker_subgraphs
                     edges_by_subgraph[subgraph] =
                         Plasmo.incident_edges(optimizer, graph, subgraph)
                 end
                 worker_edges[worker_id] = edges_by_subgraph
+                _benders_initialization_log(
+                    "benders_worker_edge_discovery",
+                    "complete";
+                    worker_id,
+                    elapsed_seconds = time() - edge_scan_start,
+                    detail = "subgraphs=$(length(worker_subgraphs))",
+                )
             end
         end
         for edges_by_subgraph in values(worker_edges), (subgraph, edges) in edges_by_subgraph
@@ -1369,6 +1459,13 @@ function create_parallel_scenario_benders_algorithm(
                 for subgraph in worker_subgraphs
                     parent = optimizer.parent_objects[subgraph]
                     optimizer.subgraph_objectives[subgraph] = 0.0
+                    copy_setup_start = time()
+                    _benders_initialization_log(
+                        "benders_complicating_variable_setup",
+                        "start";
+                        worker_id,
+                        subproblem = findfirst(==(subgraph), subgraphs),
+                    )
                     PlasmoBenders._add_complicating_variables!(
                         optimizer,
                         parent,
@@ -1377,6 +1474,14 @@ function create_parallel_scenario_benders_algorithm(
                         optimizer.options.slack_penalty,
                     )
                     optimizer.feasibility_map[subgraph] = true
+                    _benders_initialization_log(
+                        "benders_complicating_variable_setup",
+                        "complete";
+                        worker_id,
+                        subproblem = findfirst(==(subgraph), subgraphs),
+                        elapsed_seconds = time() - copy_setup_start,
+                        detail = "complicating_variables=$(length(optimizer.comp_vars[subgraph]))",
+                    )
                 end
             end
         end
@@ -1390,6 +1495,12 @@ function create_parallel_scenario_benders_algorithm(
             )
         end
     end
+    _benders_initialization_log(
+        "benders_solve_order_setup",
+        "complete";
+        elapsed_seconds = time() - solve_order_start,
+        detail = "subproblems=$(length(optimizer.solve_order) - 1)",
+    )
 
     PlasmoBenders._check_two_stage_tree(optimizer)
     length(intersect(PlasmoBenders._get_objects(optimizer), optimizer.solve_order)) ==
@@ -1399,6 +1510,7 @@ function create_parallel_scenario_benders_algorithm(
     worker_variable_data = Dict{Int, Dict{typeof(graph), Any}}()
     @sync for (worker_id, worker_subgraphs) in worker_groups
         @async begin
+            variable_indexing_start = time()
             subgraph_data = Dict{typeof(graph), Any}()
             for subgraph in worker_subgraphs
                 variables = JuMP.all_variables(subgraph)
@@ -1407,6 +1519,13 @@ function create_parallel_scenario_benders_algorithm(
                 subgraph_data[subgraph] = (variables, binary, integer)
             end
             worker_variable_data[worker_id] = subgraph_data
+            _benders_initialization_log(
+                "benders_worker_variable_indexing",
+                "complete";
+                worker_id,
+                elapsed_seconds = time() - variable_indexing_start,
+                detail = "subgraphs=$(length(subgraph_data))",
+            )
         end
     end
 
@@ -1437,6 +1556,12 @@ function create_parallel_scenario_benders_algorithm(
 
     optimizer.time_init += time() - initialization_start
     println("BendersAlgorithm initialized with worker-parallel setup.")
+    _benders_initialization_log(
+        "benders_constructor_internal",
+        "complete";
+        elapsed_seconds = time() - initialization_start,
+        detail = "recorded_time_init=$(round(optimizer.time_init; digits = 3))",
+    )
     return optimizer
 end
 
@@ -1479,6 +1604,11 @@ function run_benders_by_worker!(
     end
 
     while optimizer.current_iter < optimizer.max_iters
+        iteration_start = time()
+        if optimizer.current_iter == 0
+            _benders_initialization_log("first_benders_iteration", "start")
+        end
+
         if regularization_enabled
             PlasmoBenders._init_regularize_bounds!(optimizer)
         end
@@ -1797,6 +1927,13 @@ function run_benders_by_worker!(
         iteration_seconds = time() - root_start
         push!(optimizer.time_iterations, iteration_seconds)
         optimizer.current_iter += 1
+        if optimizer.current_iter == 1
+            _benders_initialization_log(
+                "first_benders_iteration",
+                "complete";
+                elapsed_seconds = time() - iteration_start,
+            )
+        end
 
         push!(
             bounded_timings,

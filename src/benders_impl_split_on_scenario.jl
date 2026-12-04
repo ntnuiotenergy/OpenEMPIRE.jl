@@ -1201,6 +1201,17 @@ function create_distributed_benders_graph_scenario(
     @sync begin
         for worker_id in active_worker_ids
             @async begin
+                worker_build_start = time()
+                worker_scenario_count = count(
+                    job -> job[6] == worker_id,
+                    scenario_jobs,
+                )
+                _benders_initialization_log(
+                    "scenario_model_build",
+                    "start";
+                    worker_id,
+                    detail = "scenarios=$worker_scenario_count",
+                )
                 for (
                     scenario_count,
                     sp_index,
@@ -1211,6 +1222,14 @@ function create_distributed_benders_graph_scenario(
                 ) in scenario_jobs
                     assigned_worker_id == worker_id || continue
 
+                    scenario_id = "sp$(sp_index)_scenario$(sc_index)"
+                    scenario_build_start = time()
+                    _benders_initialization_log(
+                        "scenario_model_build",
+                        "scenario_start";
+                        worker_id,
+                        subproblem = scenario_id,
+                    )
                     println(
                         "Creating scenario node: SP ",
                         sp_index,
@@ -1249,13 +1268,32 @@ function create_distributed_benders_graph_scenario(
                         scenario_graph,
                         scenario_node,
                     )
+                    _benders_initialization_log(
+                        "scenario_model_build",
+                        "scenario_complete";
+                        worker_id,
+                        subproblem = scenario_id,
+                        elapsed_seconds = time() - scenario_build_start,
+                    )
                 end
+                _benders_initialization_log(
+                    "scenario_model_build",
+                    "complete";
+                    worker_id,
+                    elapsed_seconds = time() - worker_build_start,
+                )
             end
         end
     end
 
     # The overall graph and its linking constraints are owned by the main
     # worker, so assemble them only after all independent builds complete.
+    graph_assembly_start = time()
+    _benders_initialization_log(
+        "scenario_graph_assembly",
+        "start";
+        detail = "scenarios=$(length(built_scenarios))",
+    )
     for (
         sp,
         sc_index,
@@ -1263,9 +1301,28 @@ function create_distributed_benders_graph_scenario(
         scenario_graph,
         scenario_node,
     ) in built_scenarios
+        scenario_id = "sp$(sp)_scenario$(sc_index)"
+        attachment_start = time()
+        _benders_initialization_log(
+            "scenario_graph_attachment",
+            "start";
+            subproblem = scenario_id,
+        )
         set_to_node_objectives(scenario_graph)
         add_subgraph(graph, scenario_graph)
+        _benders_initialization_log(
+            "scenario_graph_attachment",
+            "complete";
+            subproblem = scenario_id,
+            elapsed_seconds = time() - attachment_start,
+        )
 
+        linking_start = time()
+        _benders_initialization_log(
+            "scenario_link_constraints",
+            "start";
+            subproblem = scenario_id,
+        )
         create_linking_constraints_scenario!(
             graph,
             master,
@@ -1275,10 +1332,21 @@ function create_distributed_benders_graph_scenario(
             scenario_periods,
             linking_data,
         )
+        _benders_initialization_log(
+            "scenario_link_constraints",
+            "complete";
+            subproblem = scenario_id,
+            elapsed_seconds = time() - linking_start,
+        )
 
         push!(scenario_graphs, scenario_graph)
         push!(scenario_nodes, (sp, sc_index, scenario_node))
     end
+    _benders_initialization_log(
+        "scenario_graph_assembly",
+        "complete";
+        elapsed_seconds = time() - graph_assembly_start,
+    )
     empty!(scenario_jobs)
     empty!(built_scenarios)
     empty!(worker_caches)
