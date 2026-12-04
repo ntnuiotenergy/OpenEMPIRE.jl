@@ -306,7 +306,6 @@ benders = OpenEMPIRE.create_parallel_distributed_benders_algorithm(
     tol = tolerance,
     regularize = regularize,
     regularize_param = regularize_param,
-    parallelize_benders = false,
     warm_start = warm_start, #må være false når regularize = true
 )
 OpenEMPIRE._benders_initialization_log(

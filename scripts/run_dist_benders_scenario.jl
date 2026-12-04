@@ -323,7 +323,6 @@ benders = OpenEMPIRE.create_parallel_distributed_benders_algorithm(
     solver = benders_solver,
     multicut = multicut,
     max_iters = max_iters,
-    parallelize_benders = false,
     tol = tolerance,
     regularize = regularize,
     regularize_param = regularize_param,
