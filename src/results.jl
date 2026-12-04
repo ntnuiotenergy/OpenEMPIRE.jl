@@ -3674,6 +3674,22 @@ function write_benders_europe_summary_report_csv(
     end
 end
 
+function _benders_cost_value(variable, solution_snapshot; context)
+    value = if solution_snapshot === nothing
+        JuMP.value(variable)
+    else
+        haskey(solution_snapshot.values, variable) ||
+            error("$context is missing from the saved master solution")
+        solution_snapshot.values[variable]
+    end
+
+    value isa Distributed.RemoteException &&
+        error("$context remote value lookup failed: $(sprint(showerror, value))")
+    value isa Real ||
+        error("$context returned a non-numeric value of type $(typeof(value))")
+    return Float64(value)
+end
+
 function benders_cost_totals(
     master,
     subproblem_nodes,
@@ -3681,6 +3697,8 @@ function benders_cost_totals(
     par,
     periods::TimeStructure,
     discounter::Discounter,
+    ;
+    master_solution_snapshot = nothing,
 )
     N = nodes(sets)
     HUB = collect(offshore_energy_hubs(sets))
@@ -3693,29 +3711,49 @@ function benders_cost_totals(
         investment_costs += objective_weight(sp, discounter) * (
             sum(
                 gen_invest_cost(par, g, sp) *
-                JuMP.value(master[:genInvCap][n, g, sp])
+                _benders_cost_value(
+                    master[:genInvCap][n, g, sp],
+                    master_solution_snapshot;
+                    context = "Master genInvCap[$n, $g, $sp]",
+                )
                 for n in N
                 for g in generators(sets, n);
                 init = 0.0,
             ) +
             sum(
                 stor_pw_invest_cost(par, s, sp) *
-                JuMP.value(master[:storPWInvCap][n, s, sp]) +
+                _benders_cost_value(
+                    master[:storPWInvCap][n, s, sp],
+                    master_solution_snapshot;
+                    context = "Master storPWInvCap[$n, $s, $sp]",
+                ) +
                 stor_en_invest_cost(par, s, sp) *
-                JuMP.value(master[:storENInvCap][n, s, sp])
+                _benders_cost_value(
+                    master[:storENInvCap][n, s, sp],
+                    master_solution_snapshot;
+                    context = "Master storENInvCap[$n, $s, $sp]",
+                )
                 for n in N
                 for s in storages(sets, n);
                 init = 0.0,
             ) +
             sum(
                 trans_invest_cost(par, m, n, sp) *
-                JuMP.value(master[:transmissionInvCap][m, n, sp])
+                _benders_cost_value(
+                    master[:transmissionInvCap][m, n, sp],
+                    master_solution_snapshot;
+                    context = "Master transmissionInvCap[$m, $n, $sp]",
+                )
                 for (m, n) in bidir_arcs(sets);
                 init = 0.0,
             ) +
             sum(
                 offshore_conv_invest_cost(par, sp) *
-                JuMP.value(master[:offshoreConvInvCap][hub, sp])
+                _benders_cost_value(
+                    master[:offshoreConvInvCap][hub, sp],
+                    master_solution_snapshot;
+                    context = "Master offshoreConvInvCap[$hub, $sp]",
+                )
                 for hub in HUB;
                 init = 0.0,
             )
@@ -3729,13 +3767,21 @@ function benders_cost_totals(
                 objective_weight(t, discounter; type = "avg_year") * (
                     sum(
                         lost_load_cost(par, n, t) *
-                        JuMP.value(node[:loadShed][n, t])
+                        _benders_cost_value(
+                            node[:loadShed][n, t],
+                            nothing;
+                            context = "Subproblem loadShed[$n, $t]",
+                        )
                         for n in N;
                         init = 0.0,
                     ) +
                     sum(
                         gen_marginal_cost(par, g, t) *
-                        JuMP.value(node[:genOperational][n, g, t])
+                        _benders_cost_value(
+                            node[:genOperational][n, g, t],
+                            nothing;
+                            context = "Subproblem genOperational[$n, $g, $t]",
+                        )
                         for n in N
                         for g in generators(sets, n);
                         init = 0.0,

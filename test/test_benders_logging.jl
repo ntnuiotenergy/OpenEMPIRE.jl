@@ -672,6 +672,23 @@ end
     )
 end
 
+@testset "Benders cost totals read master values from the regularized snapshot" begin
+    model = JuMP.Model()
+    @variable(model, investment >= 0)
+    snapshot = (values = Dict(investment => 12.5),)
+
+    @test OpenEMPIRE._benders_cost_value(
+        investment,
+        snapshot;
+        context = "Master investment",
+    ) == 12.5
+    @test_throws ErrorException OpenEMPIRE._benders_cost_value(
+        investment,
+        (values = Dict(),);
+        context = "Master investment",
+    )
+end
+
 @testset "Regularized energy-adequacy diagnostics use the candidate snapshot" begin
     previous_log_dir = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", nothing)
     mktempdir() do log_dir

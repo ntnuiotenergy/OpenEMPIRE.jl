@@ -396,6 +396,12 @@ costs = OpenEMPIRE.benders_cost_totals(
     params,
     periods,
     discounter,
+    ;
+    master_solution_snapshot = get(
+        benders.ext,
+        "openempire_master_solution_snapshot",
+        nothing,
+    ),
 )
 
 OpenEMPIRE.write_benders_objective_csv(
