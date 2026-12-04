@@ -1,9 +1,46 @@
 using Distributed
 using HiGHS
 using JuMP
+using OpenEMPIRE
 using Plasmo
 using PlasmoBenders
+using Test
 using TimeStruct
+
+@testset "Scenario linking data cache" begin
+    data_folder = joinpath(pkgdir(OpenEMPIRE), "data", "test")
+    config_file = joinpath(pkgdir(OpenEMPIRE), "config", "testrun.yaml")
+    periods, sets, params = OpenEMPIRE.prepare_model_inputs(
+        config_file,
+        data_folder;
+        input_format = :csv,
+    )
+
+    linking_data = OpenEMPIRE._scenario_linking_data(sets, params)
+    @test linking_data.node_ids == collect(OpenEMPIRE.nodes(sets))
+    for (node, generator) in OpenEMPIRE.node_generators(sets)
+        expected_rampup =
+            OpenEMPIRE.is_thermal(sets, generator) &&
+            OpenEMPIRE.rampup_cap(params, generator) > 0
+        @test (generator in linking_data.rampup_generators_by_node[node]) ==
+              expected_rampup
+    end
+
+    discounter = Discounter(OpenEMPIRE.discount_rate(params), 1, periods)
+    _, _, _, scenario_graphs, scenario_nodes =
+        OpenEMPIRE.create_benders_graph_scenario(
+            sets,
+            params,
+            periods,
+            discounter,
+        )
+    expected_scenarios = sum(
+        OpenEMPIRE._opscenario_count(sp)
+        for sp in strat_periods(periods)
+    )
+    @test length(scenario_graphs) == expected_scenarios
+    @test length(scenario_nodes) == expected_scenarios
+end
 
 @testset "Benders live logging" begin
     model = JuMP.Model()

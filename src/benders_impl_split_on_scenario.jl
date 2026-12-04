@@ -708,25 +708,112 @@ function create_scenario_node!(
     )
 end
 
+function _scenario_linking_data(sets, par)
+    node_ids = collect(nodes(sets))
+    generators_by_node = Dict(
+        node => collect(generators(sets, node))
+        for node in node_ids
+    )
+    rampup_cap_by_generator = Dict{String, Float64}()
+    for generator in thermal_generators(sets)
+        rampup_cap_value = Float64(rampup_cap(par, generator))
+        if rampup_cap_value > 0
+            rampup_cap_by_generator[generator] = rampup_cap_value
+        end
+    end
+    rampup_generators_by_node = Dict(
+        node => [
+            generator for generator in generators_by_node[node]
+            if haskey(rampup_cap_by_generator, generator)
+        ]
+        for node in node_ids
+    )
+
+    storages_by_node = Dict(
+        node => collect(storages(sets, node))
+        for node in node_ids
+    )
+    storage_initial_by_id = Dict(
+        storage => Float64(storage_init(par, storage))
+        for storage in storages(sets)
+    )
+    charge_efficiency_by_id = Dict(
+        storage => Float64(charge_eff(par, storage))
+        for storage in storages(sets)
+    )
+    storage_disc_to_charge_ratio_by_id = Dict(
+        storage => Float64(storage_disc_to_char_ratio(par, storage))
+        for storage in storages(sets)
+    )
+
+    directional_arcs = collect(arcs(sets))
+    master_capacity_arc_by_direction = Dict(
+        (from_node, to_node) => is_bidir(from_node, to_node) ?
+            (from_node, to_node) : (to_node, from_node)
+        for (from_node, to_node) in directional_arcs
+    )
+    incoming_by_node = Dict(node => eltype(node_ids)[] for node in node_ids)
+    outgoing_by_node = Dict(node => eltype(node_ids)[] for node in node_ids)
+    for (from_node, to_node) in directional_arcs
+        push!(incoming_by_node[to_node], from_node)
+        push!(outgoing_by_node[from_node], to_node)
+    end
+
+    hubs = collect(offshore_energy_hubs(sets))
+    incoming_by_hub = Dict(
+        hub => incoming_by_node[hub]
+        for hub in hubs
+    )
+    outgoing_by_hub = Dict(
+        hub => outgoing_by_node[hub]
+        for hub in hubs
+    )
+
+    return (
+        ;
+        node_ids,
+        generators_by_node,
+        rampup_generators_by_node,
+        rampup_cap_by_generator,
+        storages_by_node,
+        storage_initial_by_id,
+        charge_efficiency_by_id,
+        storage_disc_to_charge_ratio_by_id,
+        directional_arcs,
+        master_capacity_arc_by_direction,
+        hubs,
+        incoming_by_hub,
+        outgoing_by_hub,
+    )
+end
+
 function create_linking_constraints_scenario!(
     graph,
     master,
     scenario_node,
-    sets,
     par,
     sp,
     scenario_periods,
+    linking_data,
 )
 
-    N = nodes(sets)
-    HUB = collect(offshore_energy_hubs(sets))
+    N = linking_data.node_ids
+    generators_by_node = linking_data.generators_by_node
+    rampup_generators_by_node = linking_data.rampup_generators_by_node
+    rampup_cap_by_generator = linking_data.rampup_cap_by_generator
+    storages_by_node = linking_data.storages_by_node
+    storage_initial_by_id = linking_data.storage_initial_by_id
+    charge_efficiency_by_id = linking_data.charge_efficiency_by_id
+    storage_disc_to_charge_ratio_by_id =
+        linking_data.storage_disc_to_charge_ratio_by_id
+    HUB = linking_data.hubs
 
     #Filtered constraint 3
     @linkconstraint(
         graph,
         [
             n in N,
-            g in generators(sets, n),
+            g in generators_by_node[n],
             rp in 1:length(scenario_periods),
             t in scenario_periods[rp];
             gencap_avail(par, n, g, t) > 0
@@ -743,18 +830,16 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            g in generators(sets, n),
+            g in rampup_generators_by_node[n],
             rp in 1:length(scenario_periods),
             (prev, t) in withprev(scenario_periods[rp]);
-            !isnothing(prev) &&
-            is_thermal(sets, g) &&
-            rampup_cap(par, g) > 0
+            !isnothing(prev)
         ],
         scenario_node[:genOperational][n, g, rp, t]
         <=
         scenario_node[:genOperational][n, g, rp, prev]
         +
-        rampup_cap(par, g) *
+        rampup_cap_by_generator[g] *
         master[:genInstalledCap][n, g, sp]
     )
 
@@ -763,15 +848,15 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             rp in 1:length(scenario_periods),
             (prev, t) in withprev(scenario_periods[rp]);
             isnothing(prev)
         ],
-        storage_init(par, s) *
+        storage_initial_by_id[s] *
         master[:storENInstalledCap][n, s, sp]
         +
-        charge_eff(par, s) *
+        charge_efficiency_by_id[s] *
         scenario_node[:storCharge][n, s, rp, t]
         -
         scenario_node[:storDischarge][n, s, rp, t]
@@ -784,7 +869,7 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             rp in 1:length(scenario_periods),
             t in scenario_periods[rp]
         ],
@@ -799,7 +884,7 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             rp in 1:length(scenario_periods),
             t in scenario_periods[rp]
         ],
@@ -813,13 +898,13 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             rp in 1:length(scenario_periods),
             t in scenario_periods[rp]
         ],
         scenario_node[:storDischarge][n, s, rp, t]
         <=
-        storage_disc_to_char_ratio(par, s) *
+        storage_disc_to_charge_ratio_by_id[s] *
         master[:storPWInstalledCap][n, s, sp]
     )
 
@@ -827,17 +912,16 @@ function create_linking_constraints_scenario!(
     @linkconstraint(
         graph,
         [
-            (m, n) in arcs(sets),
+            (m, n) in linking_data.directional_arcs,
             rp in 1:length(scenario_periods),
             t in scenario_periods[rp]
         ],
         scenario_node[:transmissionOperational][m, n, rp, t]
         <=
-        (
-            is_bidir(m, n) ?
-            master[:transmissionInstalledCap][m, n, sp] :
-            master[:transmissionInstalledCap][n, m, sp]
-        )
+        master[:transmissionInstalledCap][
+            linking_data.master_capacity_arc_by_direction[(m, n)]...,
+            sp,
+        ]
     )
 
     #storage cyclic condition
@@ -845,12 +929,12 @@ function create_linking_constraints_scenario!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             rp in 1:length(scenario_periods)
         ],
         scenario_node[:storOperational][n, s, rp, last(scenario_periods[rp])]
         ==
-        storage_init(par, s) *
+        storage_initial_by_id[s] *
         master[:storENInstalledCap][n, s, sp]
     )
 
@@ -864,8 +948,7 @@ function create_linking_constraints_scenario!(
         ],
         sum(
             scenario_node[:transmissionOperational][m, hub, rp, t]
-            for m in N
-            if (m, hub) in arcs(sets)
+            for m in linking_data.incoming_by_hub[hub]
         )
         <=
         master[:offshoreConvInstalledCap][hub, sp]
@@ -881,8 +964,7 @@ function create_linking_constraints_scenario!(
         ],
         sum(
             scenario_node[:transmissionOperational][hub, n, rp, t]
-            for n in N
-            if (hub, n) in arcs(sets)
+            for n in linking_data.outgoing_by_hub[hub]
         )
         <=
         master[:offshoreConvInstalledCap][hub, sp]
@@ -916,6 +998,7 @@ function create_benders_graph_scenario(sets, par, periods, discounter)
     add_subgraph!(graph, master_graph)
     set_to_node_objectives(master_graph)
 
+    linking_data = _scenario_linking_data(sets, par)
 
     # =====================================================
     # STRATEGIC-PERIOD SUBPROBLEMS
@@ -976,10 +1059,10 @@ function create_benders_graph_scenario(sets, par, periods, discounter)
                 graph,
                 master,
                 scenario_node,
-                sets,
                 par,
                 sp,
-                scenario_periods
+                scenario_periods,
+                linking_data,
             )
 
             push!(scenario_graphs, scenario_graph)
@@ -1040,6 +1123,8 @@ function create_distributed_benders_graph_scenario(
 
     add_subgraph(graph, master_graph)
     set_to_node_objectives(master_graph)
+
+    linking_data = _scenario_linking_data(sets, par)
 
     # =====================================================
     # STRATEGIC-PERIOD SUBPROBLEMS
@@ -1185,10 +1270,10 @@ function create_distributed_benders_graph_scenario(
             graph,
             master,
             scenario_node,
-            sets,
             par,
             sp,
             scenario_periods,
+            linking_data,
         )
 
         push!(scenario_graphs, scenario_graph)
