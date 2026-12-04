@@ -17,6 +17,13 @@ isempty(hostfile) &&
 isfile(hostfile) ||
     error("SGE hostfile does not exist: $hostfile")
 
+run_start_time = now()
+run_start_clock = time()
+OpenEMPIRE.setup_benders_live_logging(; implementation = "scenario")
+OpenEMPIRE._benders_initialization_log("run", "start")
+worker_startup_start = time()
+OpenEMPIRE._benders_initialization_log("worker_startup", "start")
+
 project_dir = dirname(Base.active_project())
 exeflags = "--project=$project_dir"
 
@@ -35,15 +42,36 @@ for line in eachline(hostfile)
         println("Skipping master host $host; reserved for main process")
     else
         println("Starting $slots remote workers on $host")
+        host_startup_start = time()
         addprocs(
             fill(host, slots);
             exename=joinpath(dirname(@__DIR__), "scripts", "julia_worker.sh"),
             exeflags=exeflags,
         )
+        OpenEMPIRE._benders_initialization_log(
+            "worker_host_startup",
+            "complete";
+            elapsed_seconds = time() - host_startup_start,
+            detail = "host=$(host)_workers=$slots",
+        )
     end
 end
 
+OpenEMPIRE._benders_initialization_log(
+    "worker_startup",
+    "complete";
+    elapsed_seconds = time() - worker_startup_start,
+    detail = "workers=$(length(workers()))",
+)
+
+worker_import_start = time()
+OpenEMPIRE._benders_initialization_log("worker_package_loading", "start")
 @everywhere using JuMP, Plasmo, PlasmoBenders, Gurobi, OpenEMPIRE, Sockets
+OpenEMPIRE._benders_initialization_log(
+    "worker_package_loading",
+    "complete";
+    elapsed_seconds = time() - worker_import_start,
+)
 
 worker_ids = workers()
 main_worker = myid()
@@ -51,11 +79,18 @@ main_worker = myid()
 isempty(worker_ids) &&
     error("No remote workers were started; the main host is reserved for the master.")
 
+worker_inventory_start = time()
+OpenEMPIRE._benders_initialization_log("worker_inventory", "start")
 println("Main process: ", main_worker, " on ", gethostname())
 
 for w in worker_ids
     println("Worker ", w, " on ", remotecall_fetch(gethostname, w))
 end
+OpenEMPIRE._benders_initialization_log(
+    "worker_inventory",
+    "complete";
+    elapsed_seconds = time() - worker_inventory_start,
+)
 
 println("Main process: ", main_worker, " on ", gethostname())
 
@@ -156,18 +191,39 @@ println("Input format: $input_format")
 println("Solver:       $solver_name")
 println("Seed:         $seed")
 
-run_start_time = now()
-run_start_clock = time()
-OpenEMPIRE.setup_benders_live_logging(; implementation = "scenario")
-OpenEMPIRE._benders_initialization_log("run", "start")
 model_build_start = time()
 OpenEMPIRE._benders_initialization_log("input_preparation", "start")
+input_progress_state = Ref((label = "input_preparation", timestamp = time()))
+input_progress = message -> begin
+    current_time = time()
+    previous = input_progress_state[]
+    OpenEMPIRE._benders_initialization_log(
+        "input_preparation_step",
+        "complete";
+        elapsed_seconds = current_time - previous.timestamp,
+        detail = replace(previous.label, r"\s+" => "_"),
+    )
+    current_label = string(message)
+    OpenEMPIRE._benders_initialization_log(
+        "input_preparation_step",
+        "start";
+        detail = replace(current_label, r"\s+" => "_"),
+    )
+    input_progress_state[] = (label = current_label, timestamp = current_time)
+end
 
 periods, sets, params = OpenEMPIRE.prepare_model_inputs(
     config_file,
     data_folder;
     input_format = input_format,
     scenario_rng = MersenneTwister(seed),
+    progress = input_progress,
+)
+OpenEMPIRE._benders_initialization_log(
+    "input_preparation_step",
+    "complete";
+    elapsed_seconds = time() - input_progress_state[].timestamp,
+    detail = replace(input_progress_state[].label, r"\s+" => "_"),
 )
 
 first_sp = first(strat_periods(periods))

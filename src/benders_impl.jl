@@ -895,25 +895,6 @@ function create_distributed_benders_graph_inv_per(
     # MASTER
     # =====================================================
 
-    master_graph = RemoteOptiGraph(
-        name = :master,
-        worker = main_worker,
-    )
-
-    master = add_node(master_graph)
-    set_name(master, :master)
-
-    create_master_node_inv_per!(
-        master,
-        sets,
-        par,
-        periods,
-        discounter,
-    )
-
-    add_subgraph(graph, master_graph)
-    set_to_node_objectives(master_graph)
-
     linking_data = _benders_linking_data(sets, par)
 
     # =====================================================
@@ -941,6 +922,8 @@ function create_distributed_benders_graph_inv_per(
         worker_id for worker_id in worker_ids
         if !isempty(worker_subproblems[worker_id])
     ]
+    worker_cache_start = time()
+    _benders_initialization_log("investment_worker_cache_setup", "start")
     shared_subproblem_sets = _benders_make_sets(sets)
     worker_caches = Dict(
         worker_id => _benders_make_inv_period_cache(
@@ -953,6 +936,37 @@ function create_distributed_benders_graph_inv_per(
         for worker_id in active_worker_ids
     )
     empty!(worker_subproblems)
+    _benders_initialization_log(
+        "investment_worker_cache_setup",
+        "complete";
+        elapsed_seconds = time() - worker_cache_start,
+        detail = "workers=$(length(active_worker_ids))",
+    )
+
+    master_build_task = @async begin
+        master_build_start = time()
+        _benders_initialization_log("investment_master_build", "start")
+        master_graph = RemoteOptiGraph(
+            name = :master,
+            worker = main_worker,
+        )
+        master = add_node(master_graph)
+        set_name(master, :master)
+        create_master_node_inv_per!(
+            master,
+            sets,
+            par,
+            periods,
+            discounter,
+        )
+        set_to_node_objectives(master_graph)
+        _benders_initialization_log(
+            "investment_master_build",
+            "complete";
+            elapsed_seconds = time() - master_build_start,
+        )
+        return master_graph, master
+    end
 
     @sync begin
         for worker_id in active_worker_ids
@@ -1020,6 +1034,8 @@ function create_distributed_benders_graph_inv_per(
         end
     end
 
+    master_graph, master = fetch(master_build_task)
+
     # The overall graph and its linking constraints are owned by the main
     # worker, so assemble them only after all independent builds complete.
     graph_assembly_start = time()
@@ -1028,6 +1044,7 @@ function create_distributed_benders_graph_inv_per(
         "start";
         detail = "subproblems=$(length(built_subproblems))",
     )
+    add_subgraph(graph, master_graph)
     for (sp, sp_graph, node) in built_subproblems
         subproblem_id = string(sp)
         attachment_start = time()
