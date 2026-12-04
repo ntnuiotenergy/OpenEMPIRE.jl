@@ -418,7 +418,13 @@ function _benders_make_inv_period_cache(sets, par, discounter, subproblems)
     return BendersSubproblemCache(_benders_make_sets(sets), params, discounter)
 end
 
-function _benders_make_scenario_cache(sets, par, discounter, subproblems)
+function _benders_make_scenario_cache(
+    sets,
+    par,
+    discounter,
+    subproblems;
+    subproblem_sets = _benders_make_sets(sets),
+)
     params = Dict{Any, BendersSubproblemParams}(
         (sp, scenario_index) => _benders_make_params(
             sets,
@@ -429,6 +435,6 @@ function _benders_make_scenario_cache(sets, par, discounter, subproblems)
         )
         for (sp, scenario_index, scenarios) in subproblems
     )
-    return BendersSubproblemCache(_benders_make_sets(sets), params, discounter)
+    return BendersSubproblemCache(subproblem_sets, params, discounter)
 end
 

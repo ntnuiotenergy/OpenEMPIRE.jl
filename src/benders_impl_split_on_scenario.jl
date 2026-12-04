@@ -1096,19 +1096,25 @@ function create_distributed_benders_graph_scenario(
         for worker_id in worker_ids
     )
 
+    active_worker_ids = [
+        worker_id for worker_id in worker_ids
+        if !isempty(worker_subproblems[worker_id])
+    ]
+    shared_subproblem_sets = _benders_make_sets(sets)
     worker_caches = Dict(
         worker_id => _benders_make_scenario_cache(
             sets,
             par,
             discounter,
             worker_subproblems[worker_id],
+            subproblem_sets = shared_subproblem_sets,
         )
-        for worker_id in worker_ids
+        for worker_id in active_worker_ids
     )
     empty!(worker_subproblems)
 
     @sync begin
-        for worker_id in worker_ids
+        for worker_id in active_worker_ids
             @async begin
                 for (
                     scenario_count,
