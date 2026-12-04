@@ -642,20 +642,28 @@ function create_linking_constraints_inv_per!(
     graph,
     master,
     node,
-    sets,
     par,
     sp,
+    linking_data,
 )
 
-    N = nodes(sets)
-    HUB = collect(offshore_energy_hubs(sets))
+    N = linking_data.node_ids
+    generators_by_node = linking_data.generators_by_node
+    rampup_generators_by_node = linking_data.rampup_generators_by_node
+    rampup_cap_by_generator = linking_data.rampup_cap_by_generator
+    storages_by_node = linking_data.storages_by_node
+    storage_initial_by_id = linking_data.storage_initial_by_id
+    charge_efficiency_by_id = linking_data.charge_efficiency_by_id
+    storage_disc_to_charge_ratio_by_id =
+        linking_data.storage_disc_to_charge_ratio_by_id
+    HUB = linking_data.hubs
 
     #Filtered constraint 3
     @linkconstraint(
         graph,
         [
-            n in nodes(sets),
-            g in generators(sets, n),
+            n in N,
+            g in generators_by_node[n],
             t in sp;
             gencap_avail(par, n, g, t) > 0
         ],
@@ -670,18 +678,16 @@ function create_linking_constraints_inv_per!(
     @linkconstraint(
         graph,
         [
-            n in nodes(sets),
-            g in generators(sets, n),
+            n in N,
+            g in rampup_generators_by_node[n],
             (prev, t) in withprev(sp);
-            !isnothing(prev) &&
-            is_thermal(sets, g) &&
-            rampup_cap(par, g) > 0
+            !isnothing(prev)
         ],
         node[:genOperational][n, g, t]
         <=
         node[:genOperational][n, g, prev]
         +
-        rampup_cap(par, g) *
+        rampup_cap_by_generator[g] *
         master[:genInstalledCap][n, g, sp]
     )
 
@@ -690,14 +696,14 @@ function create_linking_constraints_inv_per!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             (prev, t) in withprev(sp);
             isnothing(prev)
         ],
-        storage_init(par, s) *
+        storage_initial_by_id[s] *
         master[:storENInstalledCap][n, s, sp]
         +
-        charge_eff(par, s) *
+        charge_efficiency_by_id[s] *
         node[:storCharge][n, s, t]
         -
         node[:storDischarge][n, s, t]
@@ -710,7 +716,7 @@ function create_linking_constraints_inv_per!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             t in sp
         ],
         node[:storOperational][n, s, t]
@@ -724,7 +730,7 @@ function create_linking_constraints_inv_per!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             t in sp
         ],
         node[:storCharge][n, s, t]
@@ -737,12 +743,12 @@ function create_linking_constraints_inv_per!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             t in sp
         ],
         node[:storDischarge][n, s, t]
         <=
-        storage_disc_to_char_ratio(par, s) *
+        storage_disc_to_charge_ratio_by_id[s] *
         master[:storPWInstalledCap][n, s, sp]
     )
 
@@ -750,16 +756,15 @@ function create_linking_constraints_inv_per!(
     @linkconstraint(
         graph,
         [
-            (m, n) in arcs(sets),
+            (m, n) in linking_data.directional_arcs,
             t in sp
         ],
         node[:transmissionOperational][m, n, t]
         <=
-        (
-            is_bidir(m, n) ?
-            master[:transmissionInstalledCap][m, n, sp] :
-            master[:transmissionInstalledCap][n, m, sp]
-        )
+        master[:transmissionInstalledCap][
+            linking_data.master_capacity_arc_by_direction[(m, n)]...,
+            sp,
+        ]
     )
 
     #storage cyclic condition
@@ -767,12 +772,12 @@ function create_linking_constraints_inv_per!(
         graph,
         [
             n in N,
-            s in storages(sets, n),
+            s in storages_by_node[n],
             sc in opscenarios(sp)
         ],
         node[:storOperational][n, s, last(sc)]
         ==
-        storage_init(par, s) *
+        storage_initial_by_id[s] *
         master[:storENInstalledCap][n, s, sp]
     )
 
@@ -785,8 +790,7 @@ function create_linking_constraints_inv_per!(
         ],
         sum(
             node[:transmissionOperational][m, hub, t]
-            for m in N
-            if (m, hub) in arcs(sets)
+            for m in linking_data.incoming_by_hub[hub]
         )
         <=
         master[:offshoreConvInstalledCap][hub, sp]
@@ -801,8 +805,7 @@ function create_linking_constraints_inv_per!(
         ],
         sum(
             node[:transmissionOperational][hub, n, t]
-            for n in N
-            if (hub, n) in arcs(sets)
+            for n in linking_data.outgoing_by_hub[hub]
         )
         <=
         master[:offshoreConvInstalledCap][hub, sp]
@@ -833,6 +836,7 @@ function create_benders_graph_inv_per(sets, par, periods, discounter)
     add_subgraph!(graph, master_graph)
     set_to_node_objectives(master_graph)
 
+    linking_data = _benders_linking_data(sets, par)
 
     #SUBPROBLEMS
     subproblem_graphs = Dict()
@@ -862,9 +866,9 @@ function create_benders_graph_inv_per(sets, par, periods, discounter)
             graph,
             master,
             node,
-            sets,
             par,
             sp,
+            linking_data,
         )
     end
     return graph, master_graph, master, subproblem_graphs, subproblem_nodes
@@ -910,6 +914,8 @@ function create_distributed_benders_graph_inv_per(
     add_subgraph(graph, master_graph)
     set_to_node_objectives(master_graph)
 
+    linking_data = _benders_linking_data(sets, par)
+
     # =====================================================
     # INVESTMENT-PERIOD SUBPROBLEMS
     # =====================================================
@@ -931,24 +937,49 @@ function create_distributed_benders_graph_inv_per(
         for worker_id in worker_ids
     )
 
+    active_worker_ids = [
+        worker_id for worker_id in worker_ids
+        if !isempty(worker_subproblems[worker_id])
+    ]
+    shared_subproblem_sets = _benders_make_sets(sets)
     worker_caches = Dict(
         worker_id => _benders_make_inv_period_cache(
             sets,
             par,
             discounter,
             worker_subproblems[worker_id],
+            subproblem_sets = shared_subproblem_sets,
         )
-        for worker_id in worker_ids
+        for worker_id in active_worker_ids
     )
     empty!(worker_subproblems)
 
     @sync begin
-        for (worker_index, worker_id) in enumerate(worker_ids)
+        for worker_id in active_worker_ids
             @async begin
+                worker_build_start = time()
+                worker_subproblem_count = count(
+                    sp_index -> worker_ids[mod1(sp_index, length(worker_ids))] == worker_id,
+                    eachindex(SP),
+                )
+                _benders_initialization_log(
+                    "investment_subproblem_build",
+                    "start";
+                    worker_id,
+                    detail = "subproblems=$worker_subproblem_count",
+                )
                 for (sp_index, sp) in enumerate(SP)
-                    mod1(sp_index, length(worker_ids)) == worker_index ||
+                    worker_ids[mod1(sp_index, length(worker_ids))] == worker_id ||
                         continue
 
+                    subproblem_build_start = time()
+                    subproblem_id = "sp$(sp_index)"
+                    _benders_initialization_log(
+                        "investment_subproblem_build",
+                        "subproblem_start";
+                        worker_id,
+                        subproblem = subproblem_id,
+                    )
                     println(
                         "Creating subproblem for strategic period ",
                         sp_index,
@@ -971,29 +1002,78 @@ function create_distributed_benders_graph_inv_per(
                     )
 
                     built_subproblems[sp_index] = (sp, sp_graph, node)
+                    _benders_initialization_log(
+                        "investment_subproblem_build",
+                        "subproblem_complete";
+                        worker_id,
+                        subproblem = subproblem_id,
+                        elapsed_seconds = time() - subproblem_build_start,
+                    )
                 end
+                _benders_initialization_log(
+                    "investment_subproblem_build",
+                    "complete";
+                    worker_id,
+                    elapsed_seconds = time() - worker_build_start,
+                )
             end
         end
     end
 
     # The overall graph and its linking constraints are owned by the main
     # worker, so assemble them only after all independent builds complete.
+    graph_assembly_start = time()
+    _benders_initialization_log(
+        "investment_graph_assembly",
+        "start";
+        detail = "subproblems=$(length(built_subproblems))",
+    )
     for (sp, sp_graph, node) in built_subproblems
+        subproblem_id = string(sp)
+        attachment_start = time()
+        _benders_initialization_log(
+            "investment_graph_attachment",
+            "start";
+            subproblem = subproblem_id,
+        )
         add_subgraph(graph, sp_graph)
         set_to_node_objectives(sp_graph)
+        _benders_initialization_log(
+            "investment_graph_attachment",
+            "complete";
+            subproblem = subproblem_id,
+            elapsed_seconds = time() - attachment_start,
+        )
 
+        linking_start = time()
+        _benders_initialization_log(
+            "investment_link_constraints",
+            "start";
+            subproblem = subproblem_id,
+        )
         create_linking_constraints_inv_per!(
             graph,
             master,
             node,
-            sets,
             par,
             sp,
+            linking_data,
+        )
+        _benders_initialization_log(
+            "investment_link_constraints",
+            "complete";
+            subproblem = subproblem_id,
+            elapsed_seconds = time() - linking_start,
         )
 
         subproblem_graphs[sp] = sp_graph
         subproblem_nodes[sp] = node
     end
+    _benders_initialization_log(
+        "investment_graph_assembly",
+        "complete";
+        elapsed_seconds = time() - graph_assembly_start,
+    )
     empty!(built_subproblems)
     empty!(worker_caches)
 

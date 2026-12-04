@@ -261,7 +261,7 @@ benders_solver = optimizer_with_attributes(
 
 algorithm_setup_start = time()
 OpenEMPIRE._benders_initialization_log("benders_constructor", "start")
-benders = OpenEMPIRE.create_parallel_scenario_benders_algorithm(
+benders = OpenEMPIRE.create_parallel_distributed_benders_algorithm(
     graph,
     master_graph;
     solver = benders_solver,

@@ -142,7 +142,9 @@ println("Seed:         $seed")
 run_start_time = now()
 run_start_clock = time()
 OpenEMPIRE.setup_benders_live_logging(; implementation = "investment_period")
+OpenEMPIRE._benders_initialization_log("run", "start")
 model_build_start = time()
+OpenEMPIRE._benders_initialization_log("input_preparation", "start")
 
 periods, sets, params = OpenEMPIRE.prepare_model_inputs(
     config_file,
@@ -157,6 +159,11 @@ first_rp = first(repr_periods(first_sp))
 number_of_scenarios = length(opscenarios(first_rp))
 
 model_build_seconds = time() - model_build_start
+OpenEMPIRE._benders_initialization_log(
+    "input_preparation",
+    "complete";
+    elapsed_seconds = model_build_seconds,
+)
 
 discounter = Discounter(
     OpenEMPIRE.discount_rate(params),
@@ -171,6 +178,7 @@ discounter = Discounter(
 println("\n=== Creating Benders OptiGraph ===")
 
 decomposition_build_start = time()
+OpenEMPIRE._benders_initialization_log("investment_graph_build", "start")
 
 graph, master_graph, master, subproblem_graphs, subproblem_nodes =
     OpenEMPIRE.create_distributed_benders_graph_inv_per(
@@ -183,6 +191,12 @@ graph, master_graph, master, subproblem_graphs, subproblem_nodes =
     )
 
 decomposition_build_seconds = time() - decomposition_build_start
+OpenEMPIRE._benders_initialization_log(
+    "investment_graph_build",
+    "complete";
+    elapsed_seconds = decomposition_build_seconds,
+    detail = "subproblems=$(length(subproblem_nodes))",
+)
 
 println("Benders OptiGraph created successfully.")
 
@@ -225,7 +239,9 @@ benders_solver = optimizer_with_attributes(
 
 
 
-benders = PlasmoBenders.BendersAlgorithm(
+benders_constructor_start = time()
+OpenEMPIRE._benders_initialization_log("benders_constructor", "start")
+benders = OpenEMPIRE.create_parallel_distributed_benders_algorithm(
     graph,
     master_graph;
     solver = benders_solver,
@@ -237,10 +253,17 @@ benders = PlasmoBenders.BendersAlgorithm(
     parallelize_benders = false,
     warm_start = warm_start, #må være false når regularize = true
 )
+OpenEMPIRE._benders_initialization_log(
+    "benders_constructor",
+    "complete";
+    elapsed_seconds = time() - benders_constructor_start,
+)
 
 println("Benders algorithm created successfully.")
 println("System-wide energy adequacy inequalities: ", energy_adequacy_enabled)
 if energy_adequacy_enabled
+    energy_adequacy_start = time()
+    OpenEMPIRE._benders_initialization_log("energy_adequacy_setup", "start")
     energy_adequacy_subproblem_mapping = [
         (sp, scenario_index, child_index)
         for (child_index, sp) in enumerate(strat_periods(periods))
@@ -255,6 +278,13 @@ if energy_adequacy_enabled
         params,
         discounter,
     )
+    OpenEMPIRE._benders_initialization_log(
+        "energy_adequacy_setup",
+        "complete";
+        elapsed_seconds = time() - energy_adequacy_start,
+    )
+else
+    OpenEMPIRE._benders_initialization_log("energy_adequacy_setup", "skipped")
 end
 
 # ---------------------------------------------------------
@@ -262,6 +292,7 @@ end
 # ---------------------------------------------------------
 
 println("\n=== Running Benders ===")
+OpenEMPIRE._benders_initialization_log("benders_run", "start")
 
 solve_start_clock = time()
 if parallelize_benders

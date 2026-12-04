@@ -16,7 +16,7 @@ using TimeStruct
         input_format = :csv,
     )
 
-    linking_data = OpenEMPIRE._scenario_linking_data(sets, params)
+    linking_data = OpenEMPIRE._benders_linking_data(sets, params)
     @test linking_data.node_ids == collect(OpenEMPIRE.nodes(sets))
     for (node, generator) in OpenEMPIRE.node_generators(sets)
         expected_rampup =
@@ -40,6 +40,54 @@ using TimeStruct
     )
     @test length(scenario_graphs) == expected_scenarios
     @test length(scenario_nodes) == expected_scenarios
+
+    _, _, _, investment_graphs, investment_nodes =
+        OpenEMPIRE.create_benders_graph_inv_per(
+            sets,
+            params,
+            periods,
+            discounter,
+        )
+    expected_investment_periods = length(collect(strat_periods(periods)))
+    @test length(investment_graphs) == expected_investment_periods
+    @test length(investment_nodes) == expected_investment_periods
+
+    project_dir = dirname(Base.active_project())
+    worker_ids = addprocs(2; exeflags = "--project=$project_dir")
+    try
+        @everywhere using OpenEMPIRE, JuMP, Plasmo, HiGHS
+        distributed_graph, distributed_master_graph, _,
+            distributed_subproblems, _ =
+            OpenEMPIRE.create_distributed_benders_graph_inv_per(
+                sets,
+                params,
+                periods,
+                discounter,
+                worker_ids,
+                myid(),
+            )
+        @test length(distributed_subproblems) == expected_investment_periods
+
+        distributed_optimizer =
+            OpenEMPIRE.create_parallel_distributed_benders_algorithm(
+                distributed_graph,
+                distributed_master_graph;
+                solver = optimizer_with_attributes(
+                    HiGHS.Optimizer,
+                    "output_flag" => false,
+                ),
+                max_iters = 10,
+                tol = 1e-8,
+                multicut = false,
+                regularize = false,
+                regularize_param = 0.5,
+                warm_start = false,
+            )
+        @test length(distributed_optimizer.solve_order) ==
+              expected_investment_periods + 1
+    finally
+        rmprocs(worker_ids)
+    end
 end
 
 @testset "Benders live logging" begin
@@ -159,7 +207,7 @@ end
             push!(scenario_graphs, scenario_graph)
         end
 
-        optimizer = OpenEMPIRE.create_parallel_scenario_benders_algorithm(
+        optimizer = OpenEMPIRE.create_parallel_distributed_benders_algorithm(
             graph,
             master_graph;
             solver = optimizer_with_attributes(

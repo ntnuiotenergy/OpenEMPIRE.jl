@@ -708,7 +708,7 @@ function create_scenario_node!(
     )
 end
 
-function _scenario_linking_data(sets, par)
+function _benders_linking_data(sets, par)
     node_ids = collect(nodes(sets))
     generators_by_node = Dict(
         node => collect(generators(sets, node))
@@ -998,7 +998,7 @@ function create_benders_graph_scenario(sets, par, periods, discounter)
     add_subgraph!(graph, master_graph)
     set_to_node_objectives(master_graph)
 
-    linking_data = _scenario_linking_data(sets, par)
+    linking_data = _benders_linking_data(sets, par)
 
     # =====================================================
     # STRATEGIC-PERIOD SUBPROBLEMS
@@ -1124,7 +1124,7 @@ function create_distributed_benders_graph_scenario(
     add_subgraph(graph, master_graph)
     set_to_node_objectives(master_graph)
 
-    linking_data = _scenario_linking_data(sets, par)
+    linking_data = _benders_linking_data(sets, par)
 
     # =====================================================
     # STRATEGIC-PERIOD SUBPROBLEMS

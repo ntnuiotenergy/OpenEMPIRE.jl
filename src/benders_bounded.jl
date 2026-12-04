@@ -1299,7 +1299,7 @@ function _benders_remote_graph_groups(graphs)
     return groups
 end
 
-function create_parallel_scenario_benders_algorithm(
+function create_parallel_distributed_benders_algorithm(
     graph::Plasmo.RemoteOptiGraph,
     root_object::Plasmo.RemoteOptiGraph;
     solver,
