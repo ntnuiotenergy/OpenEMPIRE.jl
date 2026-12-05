@@ -292,11 +292,12 @@ max_iters = 100000
 tolerance = 1e-5
 multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 
-# Inequality cut 
+#=
 energy_adequacy_enabled = parse(
     Bool,
     get(ENV, "BENDERS_ENERGY_ADEQUACY", "false"),
 )
+=#
 
 # Regularization configuration
 regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
@@ -335,7 +336,9 @@ OpenEMPIRE._benders_initialization_log(
 )
 
 println("Benders algorithm created successfully.")
-println("System-wide energy adequacy inequalities: ", energy_adequacy_enabled)
+println("System-wide energy adequacy inequalities: false")
+OpenEMPIRE._benders_initialization_log("energy_adequacy_setup", "skipped")
+#=
 if energy_adequacy_enabled
     energy_adequacy_start = time()
     OpenEMPIRE._benders_initialization_log("energy_adequacy_setup", "start")
@@ -359,6 +362,7 @@ if energy_adequacy_enabled
 else
     OpenEMPIRE._benders_initialization_log("energy_adequacy_setup", "skipped")
 end
+=#
 
 # ---------------------------------------------------------
 # 4. Run Benders
