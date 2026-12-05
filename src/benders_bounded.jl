@@ -3,6 +3,8 @@ using Gurobi
 const _BOUNDED_WORKER_FORWARD_CACHE = Dict{Int, Tuple{Any, Any}}()
 const BENDERS_GUROBI_LOG_ITERATIONS = 50
 const BENDERS_MASTER_THREAD_THRESHOLD_SECONDS = 30.0
+const BENDERS_SUBPROBLEM_THREADS = 4
+const BENDERS_MASTER_THREADS_INITIAL = 1
 const BENDERS_MASTER_THREADS_AFTER_THRESHOLD = 4
 
 function _benders_initialization_log(
@@ -1369,6 +1371,13 @@ function create_parallel_distributed_benders_algorithm(
             worker_mip = false
             for subgraph in worker_subgraphs
                 JuMP.set_optimizer(subgraph, solver)
+                JuMP.set_optimizer_attribute(
+                    subgraph,
+                    "Threads",
+                    subgraph == root_object ?
+                    BENDERS_MASTER_THREADS_INITIAL :
+                    BENDERS_SUBPROBLEM_THREADS,
+                )
                 subgraph == root_object && continue
                 worker_mip |= PlasmoBenders._check_is_MIP(subgraph)
             end
