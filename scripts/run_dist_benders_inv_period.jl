@@ -371,6 +371,33 @@ else
 end
 solve_seconds = time() - solve_start_clock
 
+println("\n=== Benders timing summary ===")
+
+iteration_times = PlasmoBenders.get_time_iterations(benders)
+if isempty(iteration_times)
+    println("No Benders iteration timings were recorded.")
+else
+    total_iteration_time = sum(iteration_times)
+    longest_iteration = maximum(iteration_times)
+    average_iteration = total_iteration_time / length(iteration_times)
+
+    println("Total iteration time: ", total_iteration_time, " seconds")
+    println("Longest iteration: ", longest_iteration, " seconds")
+    println("Average iteration: ", average_iteration, " seconds")
+end
+
+println(
+    "Root problem solve time: ",
+    PlasmoBenders.get_time_root_problem_solve(benders),
+    " seconds"
+)
+
+println(
+    "Subproblem solve time: ",
+    PlasmoBenders.get_time_subproblem_solves(benders),
+    " seconds"
+)
+
 relative_gap = PlasmoBenders.relative_gap(benders)
 converged = relative_gap <= tolerance
 
@@ -410,7 +437,8 @@ function write_benders_iteration_times(output_dir, benders)
     isempty(iteration_times) && return
 
     longest_iteration = maximum(iteration_times)
-    average_iteration = sum(iteration_times) / length(iteration_times)
+    total_iteration_time = sum(iteration_times)
+    average_iteration = total_iteration_time / length(iteration_times)
 
     open(filepath, "w") do file
         println(file, "iteration,duration_seconds")
@@ -423,11 +451,13 @@ function write_benders_iteration_times(output_dir, benders)
         # Summary statistics
         println(file, "")
         println(file, "Summary,duration_seconds")
+        println(file, "Total iteration time,$total_iteration_time")
         println(file, "Longest iteration,$longest_iteration")
         println(file, "Average iteration,$average_iteration")
     end
 
     println("Iteration timings written to: $filepath")
+    println("Total iteration time: $total_iteration_time seconds")
     println("Longest iteration: $longest_iteration seconds")
     println("Average iteration: $average_iteration seconds")
 end
