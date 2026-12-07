@@ -808,6 +808,40 @@ end
     @test OpenEMPIRE._benders_regularization_rhs(10.0, 30.0, 1.0) ≈ 30.0
 end
 
+@testset "Regularization accepts solved statuses with feasible primals" begin
+    for status in (JuMP.MOI.OPTIMAL, JuMP.MOI.LOCALLY_SOLVED)
+        @test OpenEMPIRE._benders_check_regularization_status(
+            status,
+            JuMP.MOI.FEASIBLE_POINT,
+        ) === nothing
+    end
+    @test_throws ErrorException OpenEMPIRE._benders_check_regularization_status(
+        JuMP.MOI.NUMERICAL_ERROR,
+        JuMP.MOI.FEASIBLE_POINT,
+    )
+    @test_throws ErrorException OpenEMPIRE._benders_check_regularization_status(
+        JuMP.MOI.LOCALLY_SOLVED,
+        JuMP.MOI.NO_SOLUTION,
+    )
+end
+
+@testset "Benders cost totals read master values from the regularized snapshot" begin
+    model = JuMP.Model()
+    @variable(model, investment >= 0)
+    snapshot = (values = Dict(investment => 12.5),)
+
+    @test OpenEMPIRE._benders_cost_value(
+        investment,
+        snapshot;
+        context = "Master investment",
+    ) == 12.5
+    @test_throws ErrorException OpenEMPIRE._benders_cost_value(
+        investment,
+        (values = Dict(),);
+        context = "Master investment",
+    )
+end
+
 @testset "Regularized energy-adequacy diagnostics use the candidate snapshot" begin
     previous_log_dir = get(ENV, "OPENEMPIRE_LIVE_LOG_DIR", nothing)
     mktempdir() do log_dir
