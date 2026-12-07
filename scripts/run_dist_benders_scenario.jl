@@ -292,12 +292,7 @@ max_iters = 100000
 tolerance = 1e-5
 multicut = parse(Bool, get(ENV, "BENDERS_MULTICUT", "false"))
 
-#=
-energy_adequacy_enabled = parse(
-    Bool,
-    get(ENV, "BENDERS_ENERGY_ADEQUACY", "false"),
-)
-=#
+energy_adequacy_enabled = false
 
 # Regularization configuration
 regularize = parse(Bool, get(ENV, "BENDERS_REGULARIZE", "true"))
