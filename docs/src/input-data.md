@@ -82,6 +82,12 @@ Raw time-dependent inputs live under `ScenarioData/`. Scenario generation derive
 - `maxRegHydroGenRaw.csv`
 - `genCapAvailStochRaw.csv`
 
+The raw files (`electricload.csv`, `hydroseasonal.csv`, `solar.csv`,
+`windonshore.csv`, `windoffshore.csv` and `hydroror.csv`) must share one hourly
+time axis: in the years they all cover, every file's `time` column must match
+`electricload.csv` row for row, written in `time_format` throughout. Scenario
+generation stops with an error naming the first row that differs.
+
 A fixed run also uses `sampling_key.csv`. Additional generated filter and copula-cluster files are documented in [Scenarios and out-of-sample](scenarios.md).
 
 ## Validation

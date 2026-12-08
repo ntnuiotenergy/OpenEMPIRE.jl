@@ -1325,6 +1325,59 @@ function _raw_generator_sources(data_folder::AbstractString, dateformat::DateFor
     return sources
 end
 
+const RAW_GENERATOR_FILENAMES = Dict(
+    "Solar" => "solar.csv",
+    "Windonshore" => "windonshore.csv",
+    "Windoffshore" => "windoffshore.csv",
+    "Windoffshoregrounded" => "windoffshore.csv",
+    "Windoffshorefloating" => "windoffshore.csv",
+    "Hydrorun-of-the-river" => "hydroror.csv",
+)
+
+"""
+    _check_shared_timestamp_axis(load_table, hydro_table, generator_sources)
+
+Throw unless, within the years every raw scenario table covers (the years
+[`_sample_years`] samples from), each table has exactly the timestamps of
+`electricload.csv`, row for row. A file may still cover extra years.
+
+Sampling picks rows by each table's own timestamps (`_season_indices` filters by
+month label), so a file whose labels disagree with the others pairs its values
+with the wrong hours and nothing fails. `hydroror.csv` once had day and month
+swapped for days 1-12; both readings parse as valid dates, so only this
+comparison catches it.
+"""
+function _check_shared_timestamp_axis(load_table::RawScenarioTable, hydro_table::RawScenarioTable, generator_sources)
+    sources = [("electricload.csv", load_table), ("hydroseasonal.csv", hydro_table)]
+    for (generator, table) in generator_sources
+        filename = RAW_GENERATOR_FILENAMES[generator]
+        any(==(filename) ∘ first, sources) || push!(sources, (filename, table))
+    end
+    common_years = intersect((Set(table.years) for (_, table) in sources)...)
+    rows_in_common_years(table) = [i for i in eachindex(table.years) if table.years[i] in common_years]
+    reference_rows = rows_in_common_years(load_table)
+    reference = load_table.timestamps[reference_rows]
+    for (filename, table) in sources[2:end]
+        rows = rows_in_common_years(table)
+        timestamps = table.timestamps[rows]
+        position = findfirst(i -> timestamps[i] != reference[i], 1:min(length(timestamps), length(reference)))
+        if position === nothing
+            length(timestamps) == length(reference) && continue
+            throw(ArgumentError(
+                "Raw scenario files must share one timestamp axis: in the years all files cover, " *
+                "$filename has $(length(timestamps)) rows but electricload.csv has $(length(reference))",
+            ))
+        end
+        throw(ArgumentError(
+            "Raw scenario files must share one timestamp axis: $filename data row $(rows[position]) " *
+            "reads as $(timestamps[position]) where electricload.csv data row " *
+            "$(reference_rows[position]) has $(reference[position]). " *
+            "Check that its time column is written in time_format throughout.",
+        ))
+    end
+    return nothing
+end
+
 """
     generate_scenario_csv!(data_folder, periods, params, sets, config; rng=Random.default_rng())
 
@@ -1351,6 +1404,7 @@ function generate_scenario_csv!(data_folder, periods, params::EmpireParams, sets
     load_table = _read_raw_scenario_table(_required_scenario_csv(data_folder, "electricload.csv"), dateformat)
     hydro_table = _read_raw_scenario_table(_required_scenario_csv(data_folder, "hydroseasonal.csv"), dateformat)
     generator_sources = _raw_generator_sources(data_folder, dateformat, sets)
+    _check_shared_timestamp_axis(load_table, hydro_table, generator_sources)
     sample_years = _sample_years(load_table, hydro_table, (source[2] for source in generator_sources)...)
     if filter_make || (!fixed_sample && filter_use)
         n_cluster > 0 || throw(ArgumentError("n_cluster must be positive"))
