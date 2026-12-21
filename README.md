@@ -1164,6 +1164,15 @@ valid index tuples lets the model:
 - Iterate efficiently over the existing variables when constructing
   constraints and the objective, without filtering dense `JuMP.Containers`.
 
+## Contributing
+
+There is no single `develop` branch. Each change gets its own short-lived
+branch off `main`, named for that specific task (for example
+`fix/hydroror-timestamps`, `feature/nuts2-power` or `docs/solstorm-setup`).
+Open a pull request into `main`, and delete the branch once it is merged.
+See [Contributing](docs/src/contributing.md) for the full workflow, test
+commands and documentation conventions.
+
 ## Status and roadmap
 
 Open points and known differences from the Python reference implementation are
