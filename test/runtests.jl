@@ -181,6 +181,7 @@ end
 @testset "TimeStruct" begin
     test_timestruct()
     test_chronological_timestruct()
+    test_scenario_combos()
     test_variables()
     test_variable_large()
     test_constraints()

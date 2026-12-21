@@ -378,3 +378,50 @@ function preprocess_hydro_gen(params::EmpireParams, sets, periods)
         params.maxRegHydroGen[n] = StrategicProfile(profiles)
     end
 end
+
+"""
+    ScenarioCombo
+
+One operational scenario from each representative period of a strategic period,
+taken together as one year of operation. Iterating over a combo yields the
+operational periods of all its scenarios, representative period by representative
+period.
+
+Annual limits (emission cap, hydro, bioenergy and biomethane limits) are imposed
+once per combo, after scaling each period with `multiple_strat` to the strategic
+period. `index` is the position of the combo in `scenario_combos(sp)` and is the
+scenario index used by those constraints and their variables.
+"""
+struct ScenarioCombo{S}
+    index::Int
+    scenarios::Vector{S}
+end
+
+Base.iterate(combo::ScenarioCombo, state...) =
+    iterate(Iterators.flatten(combo.scenarios), state...)
+Base.IteratorSize(::Type{<:ScenarioCombo}) = Base.SizeUnknown()
+
+"""
+    scenario_combos(sp)
+
+Return the scenario combos of strategic period `sp`: combo `i` holds operational
+scenario `i` of every representative period. Every representative period has the
+same number of operational scenarios, so there is one combo per scenario index.
+
+What a combo represents depends on how the scenarios were generated. The scenario
+generator draws the weather year and hour window separately for each season, so
+the weather in combo `i` is an arbitrary pairing of seasons, not one historical
+year. The gas scenario is the exception: operational scenarios are numbered
+`(weather - 1) * gas_scenarios + g`, so combo `i` keeps the same gas scenario in
+every season. An annual limit imposed per combo therefore holds for each of these
+index-aligned combos; it is neither a worst case over all pairings of seasons nor
+a limit on the expected value.
+"""
+function scenario_combos(sp)
+    scenarios_by_period = [collect(opscenarios(rp)) for rp in repr_periods(sp)]
+    count = length(first(scenarios_by_period))
+    return [
+        ScenarioCombo(index, [scenarios[index] for scenarios in scenarios_by_period])
+        for index in 1:count
+    ]
+end
