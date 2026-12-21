@@ -71,9 +71,9 @@ function _chronological_year_indices(
     expected_start = DateTime(sample_year, 1, 1)
     if require_full_year
         # InternalEMPIRE filters by year and slices the resulting dataframe by
-        # row position without sorting. Preserve that behavior even when one
-        # source (notably hydroror.csv) stores a complete year out of timestamp
-        # order. Validate completeness without changing the row order.
+        # row position without sorting. Keep that row order and only validate
+        # completeness. (`_check_shared_timestamp_axis` already requires every
+        # source to match electricload.csv row for row.)
         timestamps = Set(table.timestamps[year_indices])
         length(timestamps) == expected_rows || throw(ArgumentError(
             "$source_name contains duplicate timestamps for $sample_year",
@@ -129,6 +129,7 @@ function _chronological_raw_sources(
     load_table = _read_raw_scenario_table(load_path, dateformat)
     hydro_table = _read_raw_scenario_table(hydro_path, dateformat)
     generator_sources = _raw_generator_sources(data_folder, dateformat, sets)
+    _check_shared_timestamp_axis(load_table, hydro_table, generator_sources)
 
     load_indices = _chronological_year_indices(
         load_table,
@@ -155,33 +156,12 @@ function _chronological_raw_sources(
         )
     end
 
-    if !require_full_year
-        reference_timestamps = load_table.timestamps[load_indices]
-        hydro_table.timestamps[hydro_indices] == reference_timestamps || throw(ArgumentError(
-            "hydroseasonal.csv timestamps do not match electricload.csv for $sample_year",
-        ))
-        for (generator, table) in generator_sources
-            table.timestamps[generator_indices[generator]] == reference_timestamps ||
-                throw(ArgumentError(
-                    "$generator timestamps do not match electricload.csv for $sample_year",
-                ))
-        end
-    end
-
     raw_file_selections = Dict{String, Any}(
         "electricload.csv" => (table = load_table, indices = load_indices),
         "hydroseasonal.csv" => (table = hydro_table, indices = hydro_indices),
     )
-    generator_filenames = Dict(
-        "Solar" => "solar.csv",
-        "Windonshore" => "windonshore.csv",
-        "Windoffshore" => "windoffshore.csv",
-        "Windoffshoregrounded" => "windoffshore.csv",
-        "Windoffshorefloating" => "windoffshore.csv",
-        "Hydrorun-of-the-river" => "hydroror.csv",
-    )
     for (generator, table) in generator_sources
-        filename = generator_filenames[generator]
+        filename = RAW_GENERATOR_FILENAMES[generator]
         get!(
             raw_file_selections,
             filename,

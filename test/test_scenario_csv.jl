@@ -449,6 +449,50 @@ _availability_rows(path) = sort!(
     ],
 )
 
+function test_raw_tables_must_share_timestamp_axis()
+    hours = [DateTime(2015, 1, 1) + Hour(h) for h in 0:(24 * 40 - 1)]
+    table(timestamps) = OpenEMPIRE.RawScenarioTable(
+        ["A"], timestamps, Dates.year.(timestamps), Dates.month.(timestamps),
+        Dict("A" => zeros(length(timestamps))),
+    )
+    load, hydro = table(hours), table(hours)
+    sources(ror) = [("Solar", table(hours)), ("Hydrorun-of-the-river", ror)]
+    @test OpenEMPIRE._check_shared_timestamp_axis(load, hydro, sources(table(hours))) === nothing
+
+    # The old hydroror.csv fault: rows in true order, but day and month swapped in
+    # the label for days 1-12. Every label still parses, so only the axis check sees it.
+    swapped = [Dates.day(t) <= 12 ? DateTime(2015, Dates.day(t), Dates.month(t), Dates.hour(t)) : t for t in hours]
+    err = try
+        OpenEMPIRE._check_shared_timestamp_axis(load, hydro, sources(table(swapped)))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("hydroror.csv data row 25", err.msg)
+    @test occursin("2015-02-01T00:00:00", err.msg)
+
+    @test_throws ArgumentError OpenEMPIRE._check_shared_timestamp_axis(load, hydro, sources(table(hours[1:(end - 1)])))
+
+    # Files may cover extra years: only the years all files share are sampled.
+    extra_year = vcat([DateTime(2014, 12, 31) + Hour(h) for h in 0:23], hours)
+    @test OpenEMPIRE._check_shared_timestamp_axis(table(extra_year), hydro, sources(table(hours))) === nothing
+
+    # Every bundled dataset passes.
+    data_root = joinpath(@__DIR__, "..", "data")
+    format = OpenEMPIRE._python_dateformat("%d/%m/%Y %H:%M")
+    for dataset in ("test", "europe_v51", "full_model_int")
+        load_raw(name) = OpenEMPIRE._read_raw_scenario_table(joinpath(data_root, dataset, "ScenarioData", name), format)
+        generator_sources = [
+            ("Solar", load_raw("solar.csv")), ("Windonshore", load_raw("windonshore.csv")),
+            ("Windoffshore", load_raw("windoffshore.csv")), ("Hydrorun-of-the-river", load_raw("hydroror.csv")),
+        ]
+        @test OpenEMPIRE._check_shared_timestamp_axis(
+            load_raw("electricload.csv"), load_raw("hydroseasonal.csv"), generator_sources,
+        ) === nothing
+    end
+end
+
 function test_read_raw_csv_scenarios()
     cfg = YAML.load_file(joinpath(pkgdir(OpenEMPIRE), "data", "test_excel", "testrun.yaml"))
     periods = OpenEMPIRE.create_timestruct(

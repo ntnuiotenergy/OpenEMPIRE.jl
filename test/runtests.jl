@@ -81,6 +81,7 @@ end
 
 @testset "CSV scenarios" begin
     test_read_raw_csv_scenarios()
+    test_raw_tables_must_share_timestamp_axis()
     test_fixed_sample_raw_csv_scenarios()
     test_configurable_regular_scenario_seasons()
     test_season_months_match_python()

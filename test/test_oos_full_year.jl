@@ -151,14 +151,14 @@ function test_full_year_oos_generation()
               OpenEMPIRE._normalized_scenario_value.(raw_ror.values["DE"][ror_indices[1:365]])
         @test dummy_ror == 0.0
         @test ror_indices == OpenEMPIRE._year_indices(raw_ror, 2015)
-        @test !issorted(raw_ror.timestamps[ror_indices])
-        @test Set(raw_ror.timestamps[ror_indices]) == Set(
-            DateTime(2015, 1, 1) + Hour(offset) for offset in 0:8759
-        )
+        # hydroror.csv used to have day and month swapped for days 1-12; its rows
+        # are now one ordered hourly chronology like every other source.
+        @test raw_ror.timestamps[ror_indices] ==
+              [DateTime(2015, 1, 1) + Hour(offset) for offset in 0:8759]
         @test metadata["raw_sources"]["hydroror.csv"]["selection_semantics"] ==
               "internalempire_filtered_source_row_order"
-        @test !metadata["raw_sources"]["hydroror.csv"]["timestamps_ordered"]
-        @test metadata["raw_sources"]["hydroror.csv"]["non_hourly_row_steps"] > 0
+        @test metadata["raw_sources"]["hydroror.csv"]["timestamps_ordered"]
+        @test metadata["raw_sources"]["hydroror.csv"]["non_hourly_row_steps"] == 0
         @test metadata["raw_sources"]["electricload.csv"]["timestamps_ordered"]
 
         last_tree_dir = joinpath(prepared, "oos_tree24")
