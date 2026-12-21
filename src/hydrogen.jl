@@ -714,14 +714,17 @@ function _internalempire_investment_cost(
     # Exponent is `-lifetime`, matching InternalEMPIRE b3186227; see `annuity_factor`
     # in utils.jl. The reciprocal is written out here rather than reusing that helper
     # to keep this cost expression in the same shape as the Pyomo one it mirrors.
-    annualized =
-        wacc / (1 - (1 + wacc)^(-lifetime)) * capital_cost + fixed_om
+    # Both ratios are 0/0 at a zero rate; their limits are 1/lifetime (straight-line
+    # recovery) and active_years (undiscounted payments).
+    recovery = iszero(wacc) ? 1 / lifetime : wacc / (1 - (1 + wacc)^(-lifetime))
+    annualized = recovery * capital_cost + fixed_om
     remaining_years = sum(
         duration_strat(period) for period in strategic_periods
         if period >= strategic_period;
         init = 0.0,
     )
     active_years = min(remaining_years, lifetime)
+    iszero(discount_rate) && return annualized * active_years
     return annualized *
            (1 - (1 + discount_rate)^(-active_years)) /
            (1 - 1 / (1 + discount_rate))

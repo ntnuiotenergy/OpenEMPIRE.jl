@@ -34,5 +34,57 @@ function test_annuity_factor()
     # A one-year asset recovers exactly its capital discounted one period.
     @test OpenEMPIRE.annuity_factor(0.05, 1) ≈ 1 / 1.05 atol = 1e-12
 
+    # At a zero rate the closed form is 0/0; the factor is its limit, the lifetime,
+    # so the annual charge is capital / life (straight-line recovery).
+    for life in (1, 10, 40)
+        @test OpenEMPIRE.annuity_factor(0.0, life) === float(life)
+        @test OpenEMPIRE.annuity_factor(0, life) == life
+        @test OpenEMPIRE.annuity_factor(1e-9, life) ≈ life rtol = 1e-6
+    end
+
+    return nothing
+end
+
+function test_hydrogen_investment_cost_zero_rate()
+    # Three 5-year strategic periods; the first leaves 15 remaining years.
+    periods = TwoLevel(3, 5, SimpleTimes(1, 1))
+    sps = collect(strat_periods(periods))
+    cost(wacc, rate; life = 20, sp = sps[1]) = OpenEMPIRE._internalempire_investment_cost(
+        1000.0, 10.0, life, sp, sps, wacc, rate,
+    )
+
+    # Zero rates: capital / life + O&M per year, summed undiscounted over the active years.
+    @test cost(0.0, 0.0) == (1000.0 / 20 + 10.0) * 15
+    @test cost(0.0, 0.0; life = 10) == (1000.0 / 10 + 10.0) * 10
+    @test cost(0.0, 0.0; sp = sps[3]) == (1000.0 / 20 + 10.0) * 5
+
+    # Continuous at zero, and each guard works independently.
+    @test cost(1e-9, 1e-9) ≈ cost(0.0, 0.0) rtol = 1e-6
+    @test cost(0.0, 0.05) ≈ cost(1e-9, 0.05) rtol = 1e-6
+    @test cost(0.05, 0.0) ≈ cost(0.05, 1e-9) rtol = 1e-6
+
+    # Positive rates are unchanged: annualised charge times an annuity-due over 15 years.
+    @test cost(0.05, 0.05) ≈
+          (1000.0 / OpenEMPIRE.annuity_factor(0.05, 20) + 10.0) *
+          OpenEMPIRE.present_value(1.0, 0.05, 15; at_start = true)
+
+    return nothing
+end
+
+function test_present_value()
+    # Ordinary annuity and annuity-due at a positive rate.
+    @test OpenEMPIRE.present_value(100.0, 0.05, 10; at_start = false) ≈
+          100 * OpenEMPIRE.annuity_factor(0.05, 10)
+    @test OpenEMPIRE.present_value(100.0, 0.05, 10; at_start = true) ≈
+          100 * OpenEMPIRE.annuity_factor(0.05, 10) * 1.05
+
+    # At a zero rate both timings give the undiscounted sum, not NaN.
+    for at_start in (true, false), years in (1, 5, 40)
+        pv = OpenEMPIRE.present_value(100.0, 0.0, years; at_start)
+        @test !isnan(pv)
+        @test pv == 100.0 * years
+        @test OpenEMPIRE.present_value(100.0, 1e-9, years; at_start) ≈ pv rtol = 1e-6
+    end
+
     return nothing
 end

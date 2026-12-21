@@ -11,12 +11,19 @@ _pair_value(dict, m, n) = haskey(dict, (m, n)) ? dict[(m, n)] : get(dict, (n, m)
 # recover the capital cost over lifetime"), which changed all seventeen annualization
 # sites in empire.py. The port had mirrored the old convention deliberately and now
 # follows the corrected one.
+#
+# At a zero rate the closed form is 0/0; its limit is `life` (undiscounted payments).
 function annuity_factor(wacc, life)
+    iszero(wacc) && return float(life)
     return (1 - (1 + wacc)^(-life)) / wacc
 end
 
+# Present value of `years` annual payments of `cost`, paid at the start of each year
+# when `at_start` (annuity-due), otherwise at the end. At a zero rate it is
+# `cost * years` either way.
 function present_value(cost, discount_rate, years; at_start = true)
     ρ = discount_rate
+    iszero(ρ) && return cost * years
     pv = cost * (1 - (1 + ρ)^(-years)) / ρ
     if at_start
         pv *= (1 + ρ)
