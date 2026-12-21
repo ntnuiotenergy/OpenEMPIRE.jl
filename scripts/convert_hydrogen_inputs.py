@@ -334,6 +334,37 @@ def complete_co2_storage_capacity(target: Path, periods: int) -> list[dict[str, 
     return generated
 
 
+def write_initial_capacity_tables(target: Path, periods: int) -> None:
+    """Write complete zero tables for existing electrolyser and reformer capacity.
+
+    InternalEMPIRE has no such inputs. Zero means no existing capacity, as when the
+    optional files are absent.
+    """
+    def members(name: str) -> list[str]:
+        return [str(value) for value in pd.read_csv(target / "Hydrogen" / f"{name}.csv").iloc[:, 0]]
+
+    period_range = range(1, periods + 1)
+    write_csv(
+        pd.DataFrame(
+            [(node, period, 0.0) for node in members("ProductionNodes") for period in period_range],
+            columns=("Node", "Period", "electrolyzerInitialCapacity_in_MW"),
+        ),
+        target / "Hydrogen" / "ElectrolyzerInitialCapacity.csv",
+    )
+    write_csv(
+        pd.DataFrame(
+            [
+                (node, plant, period, 0.0)
+                for node in members("ReformerLocations")
+                for plant in members("ReformerPlants")
+                for period in period_range
+            ],
+            columns=("Node", "Plant_type", "Period", "reformerInitialCapacity_in_MW_H2"),
+        ),
+        target / "Hydrogen" / "ReformerInitialCapacity.csv",
+    )
+
+
 def filter_unused_terminal_rows(target: Path) -> list[dict[str, object]]:
     """Remove terminal parameter rows outside the active terminal-node relation."""
     pairs_frame = pd.read_csv(target / "Hydrogen" / "H2TerminalsOfNode.csv")
@@ -515,6 +546,7 @@ def main(argv=None) -> None:
     convert_hydrogen_generators(source, target)
     convert_co2_set(source, target)
     generated_defaults = complete_co2_storage_capacity(target, args.periods)
+    write_initial_capacity_tables(target, args.periods)
     audit.extend(convert_transport_and_capture(source, target, args.periods))
     write_csv(
         pd.DataFrame(SCALARS, columns=("Parameter", "Value", "Unit", "Source")),

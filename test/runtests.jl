@@ -69,6 +69,8 @@ end
     test_hydrogen_full_model_smoke()
     test_hydrogen_storage_rate_inputs()
     test_hydrogen_storage_rate_model()
+    test_hydrogen_initial_capacity_inputs()
+    test_hydrogen_initial_capacity_model()
 end
 
 @testset "Industry foundation" begin

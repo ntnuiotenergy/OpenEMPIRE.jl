@@ -46,6 +46,9 @@ dataset manifest SHA-256 hashes.
   the Danish Energy Agency Technology Data for Energy Storage (v0011, sheets 151c and
   151a), and `StorageCompressionPower.csv` replaces the `storage_compression_mwh_per_ton`
   constant. Hydrogen storage results can therefore differ from InternalEMPIRE.
+- `ElectrolyzerInitialCapacity.csv` and `ReformerInitialCapacity.csv` are not
+  InternalEMPIRE inputs. The converter writes them as complete tables of zeros (no
+  existing capacity), which gives the same model as leaving them out.
 
 ## Signed reformer electricity coefficient
 

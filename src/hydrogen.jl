@@ -612,7 +612,8 @@ function create_hydrogen_constraints!(
         _hydrogen_active_investments(
             electrolyzer_built, (node,), strategic_period, strategic_periods,
             params.electrolyzerLifetime,
-        ) == emp[:electrolyzerCapInstalled][node, strategic_period],
+        ) + get(params.electrolyzerInitialCapacity, (node, period_index[strategic_period]), 0.0) ==
+            emp[:electrolyzerCapInstalled][node, strategic_period],
     )
     @constraint(
         emp,
@@ -623,7 +624,8 @@ function create_hydrogen_constraints!(
         _hydrogen_active_investments(
             reformer_built, (node, plant), strategic_period, strategic_periods,
             params.reformerLifetime[plant],
-        ) == emp[:reformerCapInstalled][node, plant, strategic_period],
+        ) + get(params.reformerInitialCapacity, (node, plant, period_index[strategic_period]), 0.0) ==
+            emp[:reformerCapInstalled][node, plant, strategic_period],
     )
     @constraint(
         emp,

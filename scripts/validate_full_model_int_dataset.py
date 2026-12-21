@@ -107,6 +107,7 @@ SCHEMAS.update({
     "Hydrogen/ElectrolyzerLifetime.csv": ("elyzerLifetime",),
     "Hydrogen/ElectrolyzerPlantCapitalCost.csv": ("Period", "elyzerCapCost_(€/MWe)"),
     "Hydrogen/ElectrolyzerPowerUse.csv": ("Period", "El_consumption_(MWh/ton)"),
+    "Hydrogen/ElectrolyzerInitialCapacity.csv": ("Node", "Period", "electrolyzerInitialCapacity_in_MW"),
     "Hydrogen/PipelineCapitalCost.csv": ("Period", "Capital_cost"),
     "Hydrogen/PipelineOMCostPerKM.csv": ("Period", "O&M_Cost"),
     "Hydrogen/PipelineCompressorPowerUsage.csv": ("Electricity_usage",),
@@ -118,6 +119,7 @@ SCHEMAS.update({
     "Hydrogen/ReformerEmissionFactor.csv": ("Plant_type", "Period", "Ton_CO2_emissions_per_ton_H2"),
     "Hydrogen/ReformerCO2CaptureFactor.csv": ("Plant_type", "Period", "Ton_CO2_emissions_captured_per_ton_H2"),
     "Hydrogen/ReformerLifetime.csv": ("elyzerLifetime", "SMRLifetime"),
+    "Hydrogen/ReformerInitialCapacity.csv": ("Node", "Plant_type", "Period", "reformerInitialCapacity_in_MW_H2"),
     "Hydrogen/StorageCapitalCost.csv": ("H2Storage", "Period", "Capital_cost_(EUR/ton)"),
     "Hydrogen/StorageFixedOMCost.csv": ("H2Storage", "Period", "O&M_cost_per_kg_H2"),
     "Hydrogen/StorageMaxCapacity.csv": ("Node", "H2Storage", "Max_capacity_[ton]"),
@@ -784,6 +786,28 @@ def validate_hydrogen_tables(dataset: Path, base_manifest: dict[str, object]) ->
             {(storage, str(period)) for storage in storages for period in periods},
             periods,
         )
+
+    _validate_complete_numeric_table(
+        dataset,
+        "Hydrogen/ElectrolyzerInitialCapacity.csv",
+        ("Node", "Period"),
+        "electrolyzerInitialCapacity_in_MW",
+        {(node, str(period)) for node in production_nodes for period in periods},
+        periods,
+    )
+    _validate_complete_numeric_table(
+        dataset,
+        "Hydrogen/ReformerInitialCapacity.csv",
+        ("Node", "Plant_type", "Period"),
+        "reformerInitialCapacity_in_MW_H2",
+        {
+            (node, plant, str(period))
+            for node in reformer_locations
+            for plant in reformers
+            for period in periods
+        },
+        periods,
+    )
 
     storage_rows, _ = unique_keys(
         dataset, "Hydrogen/StorageMaxCapacity.csv", ("Node", "H2Storage")
