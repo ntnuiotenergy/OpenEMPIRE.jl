@@ -164,6 +164,8 @@ end
 
 @testset "Annuity" begin
     test_annuity_factor()
+    test_present_value()
+    test_hydrogen_investment_cost_zero_rate()
 end
 
 @testset "Validate" begin
