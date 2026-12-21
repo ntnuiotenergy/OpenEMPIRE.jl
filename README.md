@@ -1164,6 +1164,14 @@ valid index tuples lets the model:
 - Iterate efficiently over the existing variables when constructing
   constraints and the objective, without filtering dense `JuMP.Containers`.
 
+## Contributing
+
+`main` is the only long-lived branch. Start each change from an up-to-date
+`main` on a branch named for the task (for example `fix/zero-rate-annuity` or
+`feature/nuts2-power`), open a pull request into `main`, and delete the branch
+once it is merged. See [Contributing](docs/src/contributing.md) for the full
+workflow, test commands and documentation conventions.
+
 ## Status and roadmap
 
 Open points and known differences from the Python reference implementation are
