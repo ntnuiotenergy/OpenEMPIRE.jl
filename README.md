@@ -1166,11 +1166,12 @@ valid index tuples lets the model:
 
 ## Contributing
 
-`main` is the only long-lived branch. Start each change from an up-to-date
-`main` on a branch named for the task (for example `fix/zero-rate-annuity` or
-`feature/nuts2-power`), open a pull request into `main`, and delete the branch
-once it is merged. See [Contributing](docs/src/contributing.md) for the full
-workflow, test commands and documentation conventions.
+There is no single `develop` branch. Each change gets its own short-lived
+branch off `main`, named for that specific task (for example
+`fix/hydroror-timestamps`, `feature/nuts2-power` or `docs/solstorm-setup`).
+Open a pull request into `main`, and delete the branch once it is merged.
+See [Contributing](docs/src/contributing.md) for the full workflow, test
+commands and documentation conventions.
 
 ## Status and roadmap
 
