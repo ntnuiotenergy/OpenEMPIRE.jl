@@ -41,6 +41,11 @@ dataset manifest SHA-256 hashes.
 - Hydrogen generators are generated from `Sets/Generator.csv` using the reference's
   case-insensitive `"hydrogen"` name rule. Conversion fails if that set differs from
   `Hydrogen.xlsx::Generators`.
+- `StorageChargeRate.csv`, `StorageDischargeRate.csv` and `StorageCompressionPower.csv`
+  are not InternalEMPIRE inputs. The converter writes them from fixed values taken from
+  the Danish Energy Agency Technology Data for Energy Storage (v0011, sheets 151c and
+  151a), and `StorageCompressionPower.csv` replaces the `storage_compression_mwh_per_ton`
+  constant. Hydrogen storage results can therefore differ from InternalEMPIRE.
 
 ## Signed reformer electricity coefficient
 

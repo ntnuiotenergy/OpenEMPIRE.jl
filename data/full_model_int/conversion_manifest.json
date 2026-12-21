@@ -305,9 +305,9 @@
     },
     {
       "path": "Hydrogen/Constants.csv",
-      "bytes": 782,
-      "rows": 11,
-      "sha256": "f0e7de72c0ffa22643267b7d60ceb9c311036e884af27b9875a3c8073cdebc0e"
+      "bytes": 714,
+      "rows": 10,
+      "sha256": "1f0891037cbe2136f5b26dbf93e40de7f91af127edfd1138f48d3c1c228ed0b1"
     },
     {
       "path": "Hydrogen/ElectrolyzerFixedOMCost.csv",
@@ -482,6 +482,24 @@
       "bytes": 432,
       "rows": 14,
       "sha256": "0cfae863189d48b59aeb3e88db65a0dc5c748254ce923ff068e7334b3d2430a4"
+    },
+    {
+      "path": "Hydrogen/StorageChargeRate.csv",
+      "bytes": 61,
+      "rows": 2,
+      "sha256": "b54e8d4923746eb8626cfa35f2b597299f48aad88581498785c2bfdc34903baf"
+    },
+    {
+      "path": "Hydrogen/StorageCompressionPower.csv",
+      "bytes": 63,
+      "rows": 2,
+      "sha256": "0008463a210ab1d31158f77ed737e08dccfe4444cb132428291913e564593e91"
+    },
+    {
+      "path": "Hydrogen/StorageDischargeRate.csv",
+      "bytes": 63,
+      "rows": 2,
+      "sha256": "1edcf676805623cd55e561c567e679cb9df4017416ee1605202991990a734ef0"
     },
     {
       "path": "Hydrogen/StorageFixedOMCost.csv",
@@ -1217,9 +1235,9 @@
     },
     {
       "path": "hydrogen_conversion_manifest.json",
-      "bytes": 10511,
+      "bytes": 11060,
       "rows": null,
-      "sha256": "47aa0de4f46cb0adc310361fbca6a0997db06b1c03432f0046f65690d6c3f48b"
+      "sha256": "3f20ce7f631d8ec2983bcd146fd0cb86b8e9a8f0119464ac54ac880ed2959979"
     },
     {
       "path": "industry_conversion_manifest.json",

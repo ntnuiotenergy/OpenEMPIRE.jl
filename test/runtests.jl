@@ -67,6 +67,8 @@ end
     test_hydrogen_malformed_cell_errors()
     test_hydrogen_sparse_variables()
     test_hydrogen_full_model_smoke()
+    test_hydrogen_storage_rate_inputs()
+    test_hydrogen_storage_rate_model()
 end
 
 @testset "Industry foundation" begin

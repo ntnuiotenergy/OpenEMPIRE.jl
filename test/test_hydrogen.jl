@@ -404,3 +404,317 @@ function test_hydrogen_oos_capacity_validation()
         )
     end
 end
+
+# ---------------------------------------------------------------------------
+# Hydrogen storage charge/discharge rates and compression electricity per storage type.
+# ---------------------------------------------------------------------------
+
+const _H2_STORAGE_FILES = Dict(
+    :charge => ("StorageChargeRate.csv", "H2Storage,Charge_rate_(1/h)\n"),
+    :discharge => ("StorageDischargeRate.csv", "H2Storage,Discharge_rate_(1/h)\n"),
+    :compression => ("StorageCompressionPower.csv", "H2Storage,Compression_(MWh/ton)\n"),
+)
+
+# Values in data/full_model_int (Danish Energy Agency storage data, v0011).
+const _H2_DEA_STORAGE = Dict(
+    :charge => Dict("SaltCavern" => 0.0012, "SteelTank" => 0.05),
+    :discharge => Dict("SaltCavern" => 0.0042, "SteelTank" => 1.0),
+    :compression => Dict("SaltCavern" => 0.333, "SteelTank" => 4.0),
+)
+
+# Copy of data/test with hydrogen imports priced out. `tables` maps :charge, :discharge
+# or :compression to Dict(storage => value) or to raw CSV text. `constant` sets the value
+# of the superseded storage_compression_mwh_per_ton row of Constants.csv, or removes the
+# row (:drop). `drop_storage` removes that storage type from every node.
+function _hydrogen_storage_dataset(root; tables = Dict(), constant = :keep, drop_storage = nothing)
+    mkpath(root)
+    dataset = joinpath(root, "storage_dataset")
+    cp(joinpath(pkgdir(OpenEMPIRE), "data", "test"), dataset)
+    path = joinpath(dataset, "Hydrogen", "H2TerminalCapitalCost.csv")
+    lines = readlines(path)
+    rows = [lines[1]]
+    for line in lines[2:end]
+        fields = split(line, ",")
+        fields[end] = "99999999"
+        push!(rows, join(fields, ","))
+    end
+    write(path, join(rows, "\n") * "\n")
+    constants_path = joinpath(dataset, "Hydrogen", "Constants.csv")
+    key = "storage_compression_mwh_per_ton,"
+    lines = readlines(constants_path)
+    if constant === :drop
+        filter!(line -> !startswith(line, key), lines)
+    elseif constant isa Real
+        lines = [startswith(line, key) ? "$(key)$(constant),MWh/tonne,test value" : line
+                 for line in lines]
+    end
+    write(constants_path, join(lines, "\n") * "\n")
+    if drop_storage !== nothing
+        capacity_path = joinpath(dataset, "Hydrogen", "StorageMaxCapacity.csv")
+        lines = filter(line -> split(line, ",")[2] != drop_storage, readlines(capacity_path))
+        write(capacity_path, join(lines, "\n") * "\n")
+    end
+    for (kind, values) in tables
+        filename, header = _H2_STORAGE_FILES[kind]
+        contents = values isa AbstractString ? values :
+                   header * join(("$storage,$value\n" for (storage, value) in values), "")
+        write(joinpath(dataset, "Hydrogen", filename), contents)
+    end
+    return dataset
+end
+
+_h2_storage_read(dataset) = OpenEMPIRE.read_data(
+    dataset; format = :csv, natural_gas = true, hydrogen = true,
+)
+
+# Two strategic periods of one 24-hour day. Electrolysers and reformers are switched
+# off in the `outage` hours, so the constant hydrogen demand of those hours must come
+# from storage: a small case in which storage is needed and the rate limits matter.
+function _hydrogen_storage_model(dataset; outage = 13:24)
+    sets, params = _h2_storage_read(dataset)
+    periods = OpenEMPIRE.create_timestruct(2, 5, 1, 24, 0, 0, 1)
+    params.WACC = 0.05
+    params.discountRate = 0.05
+    OpenEMPIRE.preprocess_params(params, sets, periods; natural_gas = true, hydrogen = true)
+    model = JuMP.Model(HiGHS.Optimizer)
+    JuMP.set_silent(model)
+    OpenEMPIRE.create_variables(model, sets, periods; natural_gas = true, hydrogen = true)
+    OpenEMPIRE.create_constraints(model, sets, params, periods; natural_gas = true, hydrogen = true)
+    OpenEMPIRE.create_objective(
+        model, sets, params, periods, Discounter(0.05, 1, periods);
+        natural_gas = true, hydrogen = true,
+    )
+    hydrogen = OpenEMPIRE.hydrogen_sets(sets)
+    for strategic_period in strat_periods(periods),
+        (hour, operational_period) in enumerate(strategic_period)
+        hour in outage || continue
+        for node in hydrogen.ProductionNode
+            JuMP.fix(model[:electrolyzerElectricity][node, operational_period], 0.0; force = true)
+        end
+        for node in hydrogen.ReformerLocation, plant in hydrogen.ReformerPlant
+            JuMP.fix(model[:reformerHydrogenTon][node, plant, operational_period], 0.0; force = true)
+        end
+    end
+    JuMP.optimize!(model)
+    @test JuMP.termination_status(model) == JuMP.MOI.OPTIMAL
+    return (; model, sets, params, periods, objective = JuMP.objective_value(model))
+end
+
+# Largest hourly charge and discharge as a fraction of installed tonnes, per storage pair
+# and strategic period with installed capacity.
+function _h2_storage_usage(run)
+    usage = Dict{Tuple{String, String, Int}, NamedTuple}()
+    for (index, strategic_period) in enumerate(strat_periods(run.periods)),
+        (node, storage) in OpenEMPIRE.hydrogen_sets(run.sets).StoragesOfNode
+        installed = JuMP.value(run.model[:hydrogenStorageCapInstalled][node, storage, strategic_period])
+        installed > 1e-6 || continue
+        charge = maximum(JuMP.value(run.model[:hydrogenStorageCharge][node, storage, t]) for t in strategic_period)
+        discharge = maximum(JuMP.value(run.model[:hydrogenStorageDischarge][node, storage, t]) for t in strategic_period)
+        usage[(node, storage, index)] = (; installed, charge = charge / installed, discharge = discharge / installed)
+    end
+    return usage
+end
+
+# Every hour: charge and discharge within rate x installed tonnes, so zero without
+# installed capacity, and compression electricity = coefficient of the type x charge.
+function _h2_test_storage_limits(run)
+    hydrogen = run.params.Hydrogen
+    for strategic_period in strat_periods(run.periods),
+        (node, storage) in OpenEMPIRE.hydrogen_sets(run.sets).StoragesOfNode,
+        t in strategic_period
+        installed = JuMP.value(run.model[:hydrogenStorageCapInstalled][node, storage, strategic_period])
+        charge = JuMP.value(run.model[:hydrogenStorageCharge][node, storage, t])
+        discharge = JuMP.value(run.model[:hydrogenStorageDischarge][node, storage, t])
+        @test charge <= hydrogen.storageChargeRate[storage] * installed + 1e-6
+        @test discharge <= hydrogen.storageDischargeRate[storage] * installed + 1e-6
+        if installed <= 1e-9
+            @test max(charge, discharge) <= 1e-9
+        end
+        @test JuMP.value(run.model[:hydrogenStorageCompressionPower][node, storage, t]) ≈
+              hydrogen.storageCompressionMWhPerTon[storage] * charge atol = 1e-6
+    end
+end
+
+function test_hydrogen_storage_rate_inputs()
+    data_root = joinpath(pkgdir(OpenEMPIRE), "data")
+    sets, params = _h2_storage_read(joinpath(data_root, "test"))
+    storages = Set(OpenEMPIRE.hydrogen_sets(sets).Storage)
+    @test storages == Set(["SaltCavern", "SteelTank"])
+    # data/test has none of the three files: rate 1.0 and compression 0.333.
+    @test params.Hydrogen.storageChargeRate == Dict(s => 1.0 for s in storages)
+    @test params.Hydrogen.storageDischargeRate == Dict(s => 1.0 for s in storages)
+    @test params.Hydrogen.storageCompressionMWhPerTon == Dict(s => 0.333 for s in storages)
+    periods = OpenEMPIRE.create_timestruct(3, 5, 1, 1, 0, 0, 1)
+    @test isempty(OpenEMPIRE.validate_hydrogen(params, sets, periods))
+    params.Hydrogen.storageChargeRate["SaltCavern"] = 0.0
+    @test occursin(
+        "Hydrogen.storageChargeRate[SaltCavern] must be positive",
+        join(OpenEMPIRE.validate_hydrogen(params, sets, periods), "\n"),
+    )
+
+    # data/full_model_int has the three files.
+    full_model = joinpath(data_root, "full_model_int")
+    if isdir(full_model)
+        _, full_params = _h2_storage_read(full_model)
+        @test full_params.Hydrogen.storageChargeRate == _H2_DEA_STORAGE[:charge]
+        @test full_params.Hydrogen.storageDischargeRate == _H2_DEA_STORAGE[:discharge]
+        @test full_params.Hydrogen.storageCompressionMWhPerTon == _H2_DEA_STORAGE[:compression]
+    end
+
+    mktempdir() do root
+        # Without StorageCompressionPower.csv, the superseded Constants.csv row still sets
+        # the compression of every storage type (0.333 if the row is left out too). With
+        # the file, the file is used.
+        for (index, (constant, tables, expected)) in enumerate((
+            (0.83, Dict(), Dict(s => 0.83 for s in storages)),
+            (:drop, Dict(), Dict(s => 0.333 for s in storages)),
+            (0.83, Dict(:compression => _H2_DEA_STORAGE[:compression]), _H2_DEA_STORAGE[:compression]),
+        ))
+            dataset = _hydrogen_storage_dataset(joinpath(root, "constant$index"); constant, tables)
+            @test last(_h2_storage_read(dataset)).Hydrogen.storageCompressionMWhPerTon == expected
+        end
+        # Any other unknown constant is still rejected.
+        unknown = _hydrogen_storage_dataset(joinpath(root, "unknown_constant"))
+        open(joinpath(unknown, "Hydrogen", "Constants.csv"), "a") do io
+            write(io, "mystery_constant,1.0,unit,test\n")
+        end
+        @test_throws ArgumentError _h2_storage_read(unknown)
+
+        # Malformed files are rejected while reading, naming the file.
+        for (index, (kind, contents, expected)) in enumerate((
+            (:charge, "H2Storage,Charge_rate_(1/h)\nSaltCavern,0\nSteelTank,0.05\n", "value must be positive"),
+            (:discharge, "H2Storage,Discharge_rate_(1/h)\nSaltCavern,0.0042\nSteelTank,0\n", "value must be positive"),
+            (:compression, "H2Storage,Compression_(MWh/ton)\nSaltCavern,-0.1\nSteelTank,4\n", "must be non-negative"),
+            (:charge, "H2Storage,Rate\nSaltCavern,0.1\nSteelTank,0.1\n", "has headers"),
+        ))
+            dataset = _hydrogen_storage_dataset(joinpath(root, "bad$index"); tables = Dict(kind => contents))
+            err = try
+                _h2_storage_read(dataset)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            @test occursin(expected, sprint(showerror, err))
+            @test occursin(first(_H2_STORAGE_FILES[kind]), sprint(showerror, err))
+        end
+
+        # Rates above one per hour and incomplete or unknown storage types fail validation.
+        for (index, (tables, expected)) in enumerate((
+            (Dict(:charge => Dict("SaltCavern" => 1.5, "SteelTank" => 0.05)),
+             "Hydrogen.storageChargeRate[SaltCavern] must be at most 1.0"),
+            (Dict(:discharge => Dict("SaltCavern" => 0.0042, "SteelTank" => 1.2)),
+             "Hydrogen.storageDischargeRate[SteelTank] must be at most 1.0"),
+            (Dict(:discharge => Dict("SaltCavern" => 0.0042)),
+             "Hydrogen.storageDischargeRate does not exactly cover Storage"),
+            (Dict(:compression => Dict("SaltCavern" => 0.333, "SteelTank" => 4.0, "Balloon" => 1.0)),
+             "Hydrogen.storageCompressionMWhPerTon does not exactly cover Storage"),
+        ))
+            dataset = _hydrogen_storage_dataset(joinpath(root, "invalid$index"); tables)
+            invalid_sets, invalid = _h2_storage_read(dataset)
+            messages = join(OpenEMPIRE.validate_hydrogen(invalid, invalid_sets, periods), "\n")
+            @test occursin(expected, messages)
+        end
+    end
+end
+
+function test_hydrogen_storage_rate_model()
+    mktempdir() do root
+        # Every operational period built by create_timestruct lasts one hour.
+        periods = OpenEMPIRE.create_timestruct(2, 5, 1, 24, 0, 0, 1)
+        @test all(duration(t) == 1 for t in periods)
+
+        # 1. Without the new files (rate 1.0, compression 0.333) the optimum equals the
+        #    formulation before this change, i.e. with the two rate constraints deleted.
+        default = _hydrogen_storage_model(_hydrogen_storage_dataset(joinpath(root, "default")))
+        _h2_test_storage_limits(default)
+        default_usage = _h2_storage_usage(default)
+        @test !isempty(default_usage)
+        @test all(storage == "SaltCavern" for (_, storage, _) in keys(default_usage))
+        for name in (:hydrogen_storage_charge_rate, :hydrogen_storage_discharge_rate)
+            for constraint in default.model[name]
+                JuMP.delete(default.model, constraint)
+            end
+            JuMP.unregister(default.model, name)
+        end
+        JuMP.optimize!(default.model)
+        @test JuMP.termination_status(default.model) == JuMP.MOI.OPTIMAL
+        @test JuMP.objective_value(default.model) ≈ default.objective rtol = 1e-9
+
+        # 2. Each limit binding with the DEA rates. A long outage makes charging scarce,
+        #    a short one discharging.
+        for (label, drop_storage, outage, storage, flow, rate) in (
+            ("cavern_charge", "SteelTank", 13:24, "SaltCavern", :charge, 0.0012),
+            ("cavern_discharge", "SteelTank", 21:24, "SaltCavern", :discharge, 0.0042),
+            ("tank_charge", "SaltCavern", 9:24, "SteelTank", :charge, 0.05),
+        )
+            run = _hydrogen_storage_model(
+                _hydrogen_storage_dataset(joinpath(root, label); tables = _H2_DEA_STORAGE, drop_storage);
+                outage,
+            )
+            _h2_test_storage_limits(run)
+            usage = _h2_storage_usage(run)
+            @test !isempty(usage)
+            for ((_, used, _), u) in usage
+                @test used == storage
+                @test getfield(u, flow) ≈ rate rtol = 1e-6
+            end
+        end
+
+        # 3. Both types with the DEA values: steel tanks replace caverns, the cost rises,
+        #    and each type has its own compression coefficient.
+        dea = _hydrogen_storage_model(_hydrogen_storage_dataset(joinpath(root, "dea"); tables = _H2_DEA_STORAGE))
+        _h2_test_storage_limits(dea)
+        dea_usage = _h2_storage_usage(dea)
+        @test !isempty(dea_usage)
+        @test all(storage == "SteelTank" for (_, storage, _) in keys(dea_usage))
+        @test dea.objective > default.objective
+        t = first(first(strat_periods(dea.periods)))
+        for (node, storage) in OpenEMPIRE.hydrogen_sets(dea.sets).StoragesOfNode
+            @test JuMP.normalized_coefficient(
+                dea.model[:hydrogen_storage_compression][(node, storage), t],
+                dea.model[:hydrogenStorageCharge][node, storage, t],
+            ) == -_H2_DEA_STORAGE[:compression][storage]
+        end
+
+        # 4. The limit itself: fix the installed tonnes of one storage and maximise its
+        #    charge or discharge in hour 12 of a day without outage. The maximum is
+        #    rate x installed, so zero without capacity and twice as much for twice the size.
+        lp = _hydrogen_storage_model(
+            _hydrogen_storage_dataset(joinpath(root, "lp"); tables = _H2_DEA_STORAGE); outage = 1:0,
+        )
+        hydrogen = OpenEMPIRE.hydrogen_sets(lp.sets)
+        sp = first(strat_periods(lp.periods))
+        hour = collect(sp)[12]
+        node = first(n for (n, s) in hydrogen.StoragesOfNode if s == "SaltCavern")
+        @test (node, "SteelTank") in hydrogen.StoragesOfNode
+        for storage in ("SaltCavern", "SteelTank"), installed in (0.0, 1.0, 2.0)
+            JuMP.fix(lp.model[:hydrogenStorageCapInstalled][node, storage, sp], installed; force = true)
+            for (variable, kind) in ((:hydrogenStorageCharge, :charge), (:hydrogenStorageDischarge, :discharge))
+                JuMP.@objective(lp.model, Max, lp.model[variable][node, storage, hour])
+                JuMP.optimize!(lp.model)
+                @test JuMP.termination_status(lp.model) == JuMP.MOI.OPTIMAL
+                @test JuMP.objective_value(lp.model) ≈ _H2_DEA_STORAGE[kind][storage] * installed atol = 1e-6
+            end
+        end
+
+        # 5. With two-hour operational periods the limit is rate x 2 h x installed tonnes.
+        two_hour = TwoLevel(2, 5, RepresentativePeriods(8760, [1.0], [SimpleTimes(12, 2)]); op_per_strat = 8760)
+        sets, params = _h2_storage_read(_hydrogen_storage_dataset(joinpath(root, "two_hour"); tables = _H2_DEA_STORAGE))
+        params.WACC = 0.05
+        params.discountRate = 0.05
+        OpenEMPIRE.preprocess_params(params, sets, two_hour; natural_gas = true, hydrogen = true)
+        model = JuMP.Model()
+        OpenEMPIRE.create_variables(model, sets, two_hour; natural_gas = true, hydrogen = true)
+        OpenEMPIRE.create_constraints(model, sets, params, two_hour; natural_gas = true, hydrogen = true)
+        sp = first(strat_periods(two_hour))
+        t = first(sp)
+        @test duration(t) == 2
+        for (node, storage) in OpenEMPIRE.hydrogen_sets(sets).StoragesOfNode,
+            (name, kind) in ((:hydrogen_storage_charge_rate, :charge), (:hydrogen_storage_discharge_rate, :discharge))
+            @test JuMP.normalized_coefficient(
+                model[name][(node, storage), sp, t], model[:hydrogenStorageCapInstalled][node, storage, sp],
+            ) == -2 * _H2_DEA_STORAGE[kind][storage]
+        end
+    end
+end
