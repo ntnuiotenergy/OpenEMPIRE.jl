@@ -37,7 +37,10 @@ dataset manifest SHA-256 hashes.
   `Hydrogen/excluded_input_rows.csv`.
 - `CO2::StorageMaxCapacity` supplies periods 1–3 only. InternalEMPIRE supplies zero
   through the Pyomo parameter default for periods 4–7. The converter materializes the
-  same 24 zeros and records them in `CO2/generated_default_rows.csv`.
+  same 24 zeros and records them in `CO2/generated_default_rows.csv`. The table no
+  longer binds: InternalEMPIRE removed the per-period ceiling on installed CO2
+  injection capacity (0cbabe7, a3c4a95), and so does the Julia model. It is still
+  read and validated; total storage stays limited by `MaxSequestrationCapacity`.
 - Hydrogen generators are generated from `Sets/Generator.csv` using the reference's
   case-insensitive `"hydrogen"` name rule. Conversion fails if that set differs from
   `Hydrogen.xlsx::Generators`.

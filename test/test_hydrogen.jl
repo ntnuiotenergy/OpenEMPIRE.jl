@@ -157,6 +157,10 @@ function test_hydrogen_full_model_smoke()
     )
     @test haskey(JuMP.object_dictionary(model), :hydrogen_flow_balance)
     @test haskey(JuMP.object_dictionary(model), :co2_flow_balance)
+    # No per-period ceiling on installed CO2 injection capacity (InternalEMPIRE
+    # 0cbabe7, a3c4a95); total storage is still limited.
+    @test haskey(JuMP.object_dictionary(model), :co2_sequestration_installed)
+    @test !haskey(JuMP.object_dictionary(model), :co2_sequestration_max_installed)
     repurposed_arc = first(sets.Hydrogen.RepurposableGasCorridor)
     pipeline_arc = minmax(repurposed_arc...)
     strategic_period = first(strat_periods(periods))
@@ -180,9 +184,10 @@ function test_hydrogen_full_model_smoke()
     components = OpenEMPIRE.objective_component_values(
         model, sets, params, periods, Discounter(0.05, 1, periods),
     )
-    @test sum(values(components)) ≈ JuMP.objective_value(model) atol = 1.0e-6
+    @test sum(values(components)) ≈ JuMP.objective_value(model) rtol = 1.0e-12
     @test keys(components) == (
         :generator_investment,
+        :generator_fixed_om,
         :storage_investment,
         :transmission_investment,
         :offshore_converter_investment,

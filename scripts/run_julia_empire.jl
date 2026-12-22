@@ -1030,6 +1030,7 @@ function _run_model(spec::JuliaRunSpec, manifest, run_start, progress)
         component_value = spec.optimize ? "unavailable" : "not_optimized"
         ["objective_component_$name=$component_value" for name in (
             :generator_investment,
+            :generator_fixed_om,
             :storage_investment,
             :transmission_investment,
             :offshore_converter_investment,

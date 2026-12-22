@@ -260,9 +260,7 @@ Investments are assumed to occur at the beginning of each strategic period.
 C_g_inv(p)
 =
 PV(
-CAPEX_g(p)/AF_g
-+
-FOM_g(p),
+CAPEX_g(p)/AF_g,
 Y_g(p)
 )
 +
@@ -273,6 +271,10 @@ CCS_g(p)
 |----------|-------------|------|
 | C_g_inv(p) | Discounted lifecycle investment cost | EUR/MW |
 | Y_g(p) | Remaining active years for generator g in period p | years |
+
+Generator fixed O&M is not part of this cost. It is charged on installed capacity in
+the objective (see Generator Fixed O&M Cost below), as in InternalEMPIRE since 5165d3d.
+Storage, transmission and converter fixed O&M remain in their investment costs.
 
 #### Storage Energy-Capacity Investment Cost
 
@@ -529,14 +531,15 @@ metrics from out-of-sample aggregation are physical, probability-weighted
 energy and are not discounted. The annuity/present-value calculation remains a
 documented difference under investigation; see [TODO.md](https://github.com/ntnuiotenergy/OpenEMPIRE.jl/blob/main/TODO.md).
 
-The objective function consists of six cost components:
+The objective function consists of seven cost components:
 
 1. Generator investment costs
-2. Storage investment costs
-3. Transmission investment costs
-4. Offshore energy hub converter investment costs
-5. Generator operating costs
-6. Load shedding costs
+2. Generator fixed O&M costs
+3. Storage investment costs
+4. Transmission investment costs
+5. Offshore energy hub converter investment costs
+6. Generator operating costs
+7. Load shedding costs
 
 The optimization problem is:
 
@@ -547,7 +550,7 @@ min Z
 where
 
 ```text
-Z = C_gen_inv + C_stor_inv + C_trans_inv + C_hub_inv + C_gen_op + C_shed
+Z = C_gen_inv + C_gen_fom + C_stor_inv + C_trans_inv + C_hub_inv + C_gen_op + C_shed
 ```
 
 ### Generator Investment Cost
@@ -568,6 +571,32 @@ x_gen(n,g,p)
 | x_gen(n,g,p) | New generator capacity investment | MW |
 | C_g_inv(p) | Processed generator investment cost | EUR/MW |
 | δ_p | Discount factor for strategic period p | - |
+
+---
+
+### Generator Fixed O&M Cost
+
+Charged on all installed capacity, initial capacity included, for every year of the
+period:
+
+```text
+C_gen_fom
+=
+Σ_p δ_p · ODF_p
+Σ_n
+Σ_{g∈G_n}
+FOM_g(p)
+·
+K_gen(n,g,p)
+
+ODF_p = Σ_{j=0}^{Y_p-1} (1+r)^(-j)
+```
+
+| Symbol | Description | Unit |
+|----------|-------------|------|
+| K_gen(n,g,p) | Installed generator capacity | MW |
+| ODF_p | The years of period p, each discounted to the start of the period (InternalEMPIRE's `operationalDiscountrate`) | years |
+| Y_p | Length of strategic period p | years |
 
 ---
 

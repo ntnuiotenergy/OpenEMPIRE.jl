@@ -64,6 +64,11 @@ Base.@kwdef mutable struct IndustryParams
     cementInvestmentCost::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementFuelConsumption::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementCO2CaptureRate::Dict{String, Float64} = Dict{String, Float64}()
+    # Optional per-plant CO2 emitted and captured (ton CO2/ton cement), as InternalEMPIRE
+    # reads them since 3150076. Empty means the dataset has no such tables, and the
+    # earlier fuel-based rule applies; see `_industry_cement_emission_factor`.
+    cementCO2Emissions::Dict{String, Float64} = Dict{String, Float64}()
+    cementCO2Captured::Dict{String, Float64} = Dict{String, Float64}()
     cementElectricityConsumption::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementYearlyProduction::Dict{String, Float64} = Dict{String, Float64}()
     ammoniaLifetime::Dict{String, Float64} = Dict{String, Float64}()
@@ -449,6 +454,8 @@ line_eff(par, m, n) =
 
 # Cost properties
 gen_invest_cost(par, g, sp) = haskey(par.genInvCost, g) ? par.genInvCost[g][sp] : DEFAULT_GEN_INVEST_COST
+# Fixed O&M in €/kW/year; InternalEMPIRE's genFixedOMCost defaults to 0.
+gen_fixed_om_cost(par, g, sp) = haskey(par.genFixedOMCost, g) ? par.genFixedOMCost[g][sp] : 0.0
 stor_en_invest_cost(par, s, sp) = haskey(par.storENInvCost, s) ? par.storENInvCost[s][sp] : DEFAULT_STOR_EN_INVEST_COST
 stor_pw_invest_cost(par, s, sp) = haskey(par.storPWInvCost, s) ? par.storPWInvCost[s][sp] : DEFAULT_STOR_PW_INVEST_COST
 function trans_invest_cost(par, m, n, sp)
