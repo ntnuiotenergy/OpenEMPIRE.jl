@@ -38,6 +38,8 @@
   "duplicate_rows_resolved_last_source_row_wins": 0,
   "unused_parameter_rows_excluded": 21,
   "pyomo_default_rows_materialized": 24,
+  "initial_capacity_sheet_present": false,
+  "initial_capacity_nonzero_rows": 0,
   "files": [
     {
       "path": "CO2/CO2SequestrationNodes.csv",

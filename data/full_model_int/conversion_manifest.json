@@ -1247,9 +1247,9 @@
     },
     {
       "path": "hydrogen_conversion_manifest.json",
-      "bytes": 11445,
+      "bytes": 11526,
       "rows": null,
-      "sha256": "f9bbd65994708a2f721ebd9c213d141677db74adb7d9ab78174d75f7ee0252d8"
+      "sha256": "7bd8254fc05466d667a5c5f5c933a9eded552caef2d3e46ead0c6c23a11ce7b6"
     },
     {
       "path": "industry_conversion_manifest.json",

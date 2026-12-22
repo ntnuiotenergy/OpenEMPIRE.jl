@@ -90,8 +90,10 @@ same way as `Generator/genInitCap.csv` does for power plants:
 number. A row that is not listed means no existing capacity in that period, and
 declining existing capacity is written as lower values in later periods. Both
 files are optional; leaving them out, or giving zero, reproduces the model
-without existing capacity exactly. `data/full_model_int` includes both files with
-zero capacity for every node, plant and period.
+without existing capacity exactly. `scripts/convert_hydrogen_inputs.py` writes
+both files from the `InitialCapacity` sheet of InternalEMPIRE's `Hydrogen.xlsx`
+when it has one, and as zeros otherwise. `data/full_model_int` has zero capacity
+for every node, plant and period, because its source workbook has no such sheet.
 
 For electrolysers, with `Built` the capacity invested in each strategic period:
 

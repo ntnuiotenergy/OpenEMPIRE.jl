@@ -334,35 +334,88 @@ def complete_co2_storage_capacity(target: Path, periods: int) -> list[dict[str, 
     return generated
 
 
-def write_initial_capacity_tables(target: Path, periods: int) -> None:
-    """Write complete zero tables for existing electrolyser and reformer capacity.
+INITIAL_CAPACITY_SHEET = "InitialCapacity"
+ELECTROLYZER_TYPE = "Electrolyzer"
 
-    InternalEMPIRE has no such inputs. Zero means no existing capacity, as when the
-    optional files are absent.
+
+def write_initial_capacity_tables(source: Path, target: Path, periods: int) -> dict[str, object]:
+    """Write complete tables of existing electrolyser and reformer capacity.
+
+    Values come from `Hydrogen.xlsx::InitialCapacity` when the workbook has that sheet:
+    two description rows, then `Nodes, Types, Period, InitialCapacity`, with MWe for
+    `Electrolyzer` and MW H2 (LHV) for a reformer plant type. Every node, plant type
+    and period the sheet omits is zero -- the sheet's stated default, and the meaning
+    of a missing file -- so a workbook without the sheet gives complete zero tables.
+
+    InternalEMPIRE does not read the sheet yet (`reader.py` skips it and its lifetime
+    rules have no initial-capacity term), so non-zero values make OpenEMPIRE.jl
+    results differ from the reference model.
     """
     def members(name: str) -> list[str]:
         return [str(value) for value in pd.read_csv(target / "Hydrogen" / f"{name}.csv").iloc[:, 0]]
 
+    nodes = members("ProductionNodes")
+    locations = members("ReformerLocations")
+    plants = members("ReformerPlants")
     period_range = range(1, periods + 1)
+    electrolyzer = {(node, period): 0.0 for node in nodes for period in period_range}
+    reformer = {
+        (node, plant, period): 0.0
+        for node in locations
+        for plant in plants
+        for period in period_range
+    }
+
+    excel = pd.ExcelFile(source / "Hydrogen.xlsx")
+    sheet_present = INITIAL_CAPACITY_SHEET in excel.sheet_names
+    nonzero_rows = 0
+    if sheet_present:
+        table = f"Hydrogen.xlsx::{INITIAL_CAPACITY_SHEET}"
+        selected, _ = select_table(
+            read_sheet(excel, INITIAL_CAPACITY_SHEET, skiprows=2), [0, 1, 2, 3], periods
+        )
+        # finalize strips whitespace inside cells ("Bosnia H" -> "BosniaH"), as reader.py does.
+        frame = finalize(selected)
+        seen: set[tuple[str, str, int]] = set()
+        for node, kind, period, value in frame.itertuples(index=False):
+            node, kind, period, value = str(node), str(kind), int(period), float(value)
+            key = (node, kind, period)
+            if key in seen:
+                raise ValueError(f"{table}: duplicate row for {node}/{kind}/period {period}")
+            seen.add(key)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(
+                    f"{table}: {node}/{kind}/period {period} must be finite and >= 0, got {value}"
+                )
+            if kind == ELECTROLYZER_TYPE:
+                if node not in nodes:
+                    raise ValueError(f"{table}: electrolyser node {node!r} is not in ProductionNodes")
+                electrolyzer[(node, period)] = value
+            elif kind in plants:
+                if node not in locations:
+                    raise ValueError(f"{table}: reformer node {node!r} is not in ReformerLocations")
+                reformer[(node, kind, period)] = value
+            else:
+                raise ValueError(
+                    f"{table}: unknown type {kind!r}; expected {ELECTROLYZER_TYPE!r} or one of {plants}"
+                )
+            nonzero_rows += value != 0
+
     write_csv(
         pd.DataFrame(
-            [(node, period, 0.0) for node in members("ProductionNodes") for period in period_range],
+            [(node, period, value) for (node, period), value in electrolyzer.items()],
             columns=("Node", "Period", "electrolyzerInitialCapacity_in_MW"),
         ),
         target / "Hydrogen" / "ElectrolyzerInitialCapacity.csv",
     )
     write_csv(
         pd.DataFrame(
-            [
-                (node, plant, period, 0.0)
-                for node in members("ReformerLocations")
-                for plant in members("ReformerPlants")
-                for period in period_range
-            ],
+            [(node, plant, period, value) for (node, plant, period), value in reformer.items()],
             columns=("Node", "Plant_type", "Period", "reformerInitialCapacity_in_MW_H2"),
         ),
         target / "Hydrogen" / "ReformerInitialCapacity.csv",
     )
+    return {"sheet_present": sheet_present, "nonzero_rows": int(nonzero_rows)}
 
 
 def filter_unused_terminal_rows(target: Path) -> list[dict[str, object]]:
@@ -422,6 +475,7 @@ def write_manifest(
     duplicate_audit: list[dict],
     excluded_rows: list[dict],
     generated_defaults: list[dict],
+    initial_capacity: dict[str, object],
 ) -> None:
     write_csv(
         pd.DataFrame(
@@ -459,6 +513,8 @@ def write_manifest(
         "duplicate_rows_resolved_last_source_row_wins": len(duplicate_audit),
         "unused_parameter_rows_excluded": len(excluded_rows),
         "pyomo_default_rows_materialized": len(generated_defaults),
+        "initial_capacity_sheet_present": initial_capacity["sheet_present"],
+        "initial_capacity_nonzero_rows": initial_capacity["nonzero_rows"],
         "files": [
             {
                 "path": str(path.relative_to(target)),
@@ -546,7 +602,7 @@ def main(argv=None) -> None:
     convert_hydrogen_generators(source, target)
     convert_co2_set(source, target)
     generated_defaults = complete_co2_storage_capacity(target, args.periods)
-    write_initial_capacity_tables(target, args.periods)
+    initial_capacity = write_initial_capacity_tables(source, target, args.periods)
     audit.extend(convert_transport_and_capture(source, target, args.periods))
     write_csv(
         pd.DataFrame(SCALARS, columns=("Parameter", "Value", "Unit", "Source")),
@@ -563,12 +619,14 @@ def main(argv=None) -> None:
         audit,
         excluded_rows,
         generated_defaults,
+        initial_capacity,
     )
     update_dataset_manifest(target)
     print(
         f"hydrogen conversion: PASS ({len(audit)} duplicate source rows resolved, "
         f"{len(excluded_rows)} unreachable terminal rows excluded; "
-        f"{len(generated_defaults)} Pyomo defaults materialized; "
+        f"{len(generated_defaults)} Pyomo defaults materialized, "
+        f"{initial_capacity['nonzero_rows']} non-zero initial-capacity rows; "
         f"target={target})"
     )
 
