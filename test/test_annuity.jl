@@ -88,3 +88,55 @@ function test_present_value()
 
     return nothing
 end
+
+"""
+Generator fixed O&M is charged on installed capacity in the objective, not annualised
+into the investment cost (InternalEMPIRE 5165d3d). Per strategic period the coefficient
+on `genInstalledCap` is
+`discount_multiplier * operationalDiscountrate * 1000 * genFixedOMCost`, with
+`operationalDiscountrate = Σ_{j=0}^{years-1} (1+r)^-j`.
+"""
+function test_generator_fixed_om_on_installed_capacity()
+    sets = OpenEMPIRE.EmpireSets(
+        Generator = ["gas"],
+        Node = ["A"],
+        GeneratorsOfNode = [("A", "gas")],
+    )
+    periods = OpenEMPIRE.create_timestruct(2, 5, 1, 2, 0, 0, 1)
+    sps = collect(strat_periods(periods))
+    rate = 0.05
+
+    # `local`: without it the closure would assign the outer `params` below.
+    function invest_cost(fixed_om)
+        local p = OpenEMPIRE.EmpireParams()
+        p.WACC = rate
+        p.discountRate = rate
+        p.genCapitalCost = Dict("gas" => StrategicProfile([800.0, 700.0]))
+        p.genLifetime = Dict("gas" => 30.0)
+        p.genFixedOMCost = Dict("gas" => StrategicProfile(fixed_om))
+        OpenEMPIRE.preprocess_invest_cost(p, sets, periods)
+        return p, [OpenEMPIRE.gen_invest_cost(p, "gas", sp) for sp in sps]
+    end
+
+    # The investment cost does not depend on fixed O&M any more.
+    params, with_om = invest_cost([20.0, 30.0])
+    _, without_om = invest_cost([0.0, 0.0])
+    @test with_om == without_om
+    @test with_om[1] ≈ OpenEMPIRE.present_value(
+        800.0 / OpenEMPIRE.annuity_factor(rate, 30) * 1000, rate, 10; at_start = true,
+    )
+
+    discounter = Discounter(rate, 1, periods)
+    emp = JuMP.Model()
+    OpenEMPIRE.create_variables(emp, sets, periods)
+    components = OpenEMPIRE.objective_component_expressions(emp, sets, params, periods, discounter)
+    installed = emp[:genInstalledCap]
+    for (sp, fixed_om) in zip(sps, (20.0, 30.0))
+        operational_discount = sum((1 + rate)^(-j) for j in 0:4)
+        expected = objective_weight(sp, discounter) * operational_discount * 1000 * fixed_om
+        @test JuMP.coefficient(components.generator_fixed_om, installed["A", "gas", sp]) ≈ expected
+        # It is a cost on installed capacity, not on new investment.
+        @test JuMP.coefficient(components.generator_investment, installed["A", "gas", sp]) == 0
+    end
+    return nothing
+end

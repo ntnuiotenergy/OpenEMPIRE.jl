@@ -46,7 +46,13 @@ function sol_operational_cost(emp, sets, par, periods, discounter::Discounter)
     return gen_cost, load_shed_cost
 end
 
-_solution_value(x) = Float64(JuMP.value(x))
+# A solver may report a zero as -0.0 (HiGHS does for some fixed columns with a cost).
+# Writing it as 0.0 keeps result tables byte-identical when the values are equal,
+# which the out-of-sample check on fixed investments relies on.
+function _solution_value(x)
+    value = Float64(JuMP.value(x))
+    return iszero(value) ? 0.0 : value
+end
 
 function _strategic_indices(periods::TimeStructure)
     return collect(enumerate(strat_periods(periods)))

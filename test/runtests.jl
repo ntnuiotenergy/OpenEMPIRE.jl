@@ -76,6 +76,7 @@ end
 @testset "Industry foundation" begin
     test_industry_loading_gates_and_active_pathways()
     test_industry_validation_and_units()
+    test_industry_cement_co2_tables()
     test_industry_dataset_validator_negative_controls()
     test_industry_gas_only_model()
     test_industry_model_results_and_oos()
@@ -170,6 +171,7 @@ end
     test_annuity_factor()
     test_present_value()
     test_hydrogen_investment_cost_zero_rate()
+    test_generator_fixed_om_on_installed_capacity()
 end
 
 @testset "Validate" begin

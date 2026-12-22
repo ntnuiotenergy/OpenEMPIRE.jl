@@ -26,6 +26,15 @@ Scrap/EAF material balance, the 45% Scrap limit, season-reset 10% ramp limits,
 lifetime/retirement trajectories, and shedding. Production is coupled to
 electricity, natural gas, Hydrogen, biomass, emissions, and captured-CO2 balances.
 
+Cement CO2 follows the dataset. With `Industry/CementCO2Emissions.csv` and
+`Industry/CementCO2Captured.csv` (per plant, ton CO2 per ton cement, process
+emissions included), emissions and captured CO2 are those factors times production,
+as in InternalEMPIRE since 3150076; H2 cement plants then emit their process CO2.
+The two files come together or not at all. Without them, the earlier rule applies:
+gas combustion times 2.5 for process emissions, split by the capture rate, on gas
+plants only. The carbon price in the cement operating cost is the gas-combustion
+term in both cases, as in InternalEMPIRE.
+
 ## Running and outputs
 
 `config/run_int_full_industry.yaml` already has the gates above enabled, and

@@ -324,3 +324,72 @@ function test_industry_algebra_fingerprint_negative_controls()
     script = joinpath(pkgdir(OpenEMPIRE), "test", "test_industry_algebra_fingerprint.py")
     @test success(run(ignorestatus(`$python $script`)))
 end
+
+# Per-plant cement CO2 tables (InternalEMPIRE 68692a8, 3150076). Without them the
+# earlier fuel-based rule applies, so full_model_int keeps its results.
+function test_industry_cement_co2_tables()
+    dataset = _industry_dataset()
+    dataset === nothing && return @test_skip "full_model_int dataset is unavailable"
+    emissions_csv = "CementPlant,CO2Emissions_(ton_CO2/ton_cement)\n" *
+                    "NG-Cement,0.5467833\nH2-Cement,0.39795\nNG-CCS-Cement,0.027339165\n"
+    captured_csv = "CementPlant,CO2Captured_(ton_CO2/ton_cement)\n" *
+                   "NG-Cement,0\nH2-Cement,0\nNG-CCS-Cement,0.519444135\n"
+    mktempdir() do directory
+        cp(joinpath(dataset, "Industry"), joinpath(directory, "Industry"))
+        mkpath(joinpath(directory, "General"))
+        cp(
+            joinpath(dataset, "General", "AvailableBioEnergy.csv"),
+            joinpath(directory, "General", "AvailableBioEnergy.csv"),
+        )
+        legacy = OpenEMPIRE._read_industry_params_csv(directory)
+        @test isempty(legacy.cementCO2Emissions)
+        @test isempty(legacy.cementCO2Captured)
+
+        write(joinpath(directory, "Industry", "CementCO2Emissions.csv"), emissions_csv)
+        error = try
+            OpenEMPIRE._read_industry_params_csv(directory)
+            nothing
+        catch exception
+            exception
+        end
+        @test error isa ArgumentError
+        @test occursin("must be given together", sprint(showerror, error))
+
+        write(joinpath(directory, "Industry", "CementCO2Captured.csv"), captured_csv)
+        tables = OpenEMPIRE._read_industry_params_csv(directory)
+        @test tables.cementCO2Emissions == Dict(
+            "NG-Cement" => 0.5467833, "H2-Cement" => 0.39795,
+            "NG-CCS-Cement" => 0.027339165,
+        )
+        @test tables.cementCO2Captured["NG-CCS-Cement"] == 0.519444135
+    end
+
+    sets, params = OpenEMPIRE.read_data(
+        dataset; format = :csv, natural_gas = true, hydrogen = true, industry = true,
+    )
+    factor(plant; captured = false) =
+        OpenEMPIRE._industry_cement_emission_factor(params, plant, 1; captured)
+    # Earlier rule: only gas plants emit, and the factor follows the fuel use.
+    @test factor("H2-Cement") == 0.0
+    @test factor("NG-Cement") > 0.0
+
+    params.Industry.cementCO2Emissions = Dict(
+        "NG-Cement" => 0.5467833, "H2-Cement" => 0.39795, "NG-CCS-Cement" => 0.027339165,
+    )
+    params.Industry.cementCO2Captured = Dict(
+        "NG-Cement" => 0.0, "H2-Cement" => 0.0, "NG-CCS-Cement" => 0.519444135,
+    )
+    @test factor("H2-Cement") == 0.39795
+    @test factor("NG-CCS-Cement") == 0.027339165
+    @test factor("NG-CCS-Cement"; captured = true) == 0.519444135
+    @test OpenEMPIRE._industry_cement_emission_factor(params, "NG-Cement", 7) == 0.5467833
+    @test isempty(OpenEMPIRE.validate_industry(params, sets))
+
+    delete!(params.Industry.cementCO2Captured, "H2-Cement")
+    @test any(occursin("cementCO2Captured is missing 1 required key", issue)
+              for issue in OpenEMPIRE.validate_industry(params, sets))
+    params.Industry.cementCO2Captured["H2-Cement"] = -1.0
+    @test any(occursin("cementCO2Captured[H2-Cement] must be non-negative", issue)
+              for issue in OpenEMPIRE.validate_industry(params, sets))
+    return nothing
+end

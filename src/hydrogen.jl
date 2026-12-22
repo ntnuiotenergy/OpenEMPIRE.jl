@@ -706,7 +706,11 @@ function create_hydrogen_constraints!(
             params.co2PipelineLifetime,
         ) == emp[:co2PipelineCapInstalled][from, to, strategic_period],
     )
-    @constraint(
+    # No ceiling on installed injection capacity per period: InternalEMPIRE removed its
+    # `co2_sequestering_max_installed_capacity` (0cbabe7, a3c4a95), so
+    # `co2StorageMaxCapacity` is still read and validated but no longer binds. Total
+    # sequestration stays limited by `co2MaxSequestrationCapacity`.
+    return @constraint(
         emp,
         co2_sequestration_installed[
             node in hydrogen.CO2SequestrationNode,
@@ -717,15 +721,6 @@ function create_hydrogen_constraints!(
             for candidate in strategic_periods if candidate <= strategic_period;
             init = 0.0,
         ) == emp[:co2SequestrationCapInstalled][node, strategic_period],
-    )
-    return @constraint(
-        emp,
-        co2_sequestration_max_installed[
-            node in hydrogen.CO2SequestrationNode,
-            strategic_period in strategic_periods,
-        ],
-        emp[:co2SequestrationCapInstalled][node, strategic_period] <=
-            params.co2StorageMaxCapacity[(node, period_index[strategic_period])],
     )
 end
 

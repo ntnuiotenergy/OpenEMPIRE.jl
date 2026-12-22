@@ -852,6 +852,28 @@ function objective_component_expressions(emp::JuMP.AbstractModel, sets, par, per
         return total
     end
 
+    # Generator fixed O&M on installed capacity, initial capacity included, as in
+    # InternalEMPIRE since 5165d3d: per strategic period,
+    # discount_multiplier * operationalDiscountrate * 1000 * genFixedOMCost * genInstalledCap,
+    # where operationalDiscountrate = Σ_{j=0}^{years-1} (1+r)^-j is `present_value`
+    # of one unit paid at the start of each year of the period.
+    genCap = emp[:genInstalledCap]
+    ρ = discount_rate(par)
+    function generator_fixed_om_expr(sp)
+        total = JuMP.AffExpr(0.0)
+        # Only computed when some generator has fixed O&M, so a model without any
+        # (and without a discount rate) still builds.
+        years_factor = nothing
+        for n in N, g in generators(sets, n)
+            om = gen_fixed_om_cost(par, g, sp)
+            iszero(om) && continue
+            years_factor === nothing &&
+                (years_factor = present_value(1000.0, ρ, duration_strat(sp); at_start = true))
+            JuMP.add_to_expression!(total, years_factor * om, genCap[n, g, sp])
+        end
+        return total
+    end
+
     function storage_investment_expr(sp)
         total = JuMP.AffExpr(0.0)
         for n in N, s in storages(sets, n)
@@ -910,6 +932,7 @@ function objective_component_expressions(emp::JuMP.AbstractModel, sets, par, per
 
     return (
         generator_investment = accumulate_strategic(generator_investment_expr),
+        generator_fixed_om = accumulate_strategic(generator_fixed_om_expr),
         storage_investment = accumulate_strategic(storage_investment_expr),
         transmission_investment = accumulate_strategic(transmission_investment_expr),
         offshore_converter_investment = accumulate_strategic(

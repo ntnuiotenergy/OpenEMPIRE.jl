@@ -1309,6 +1309,16 @@ function _read_industry_params_csv(dir::AbstractString)
     component = "Industry"
     path(filename) = _required_csv(dir, component, filename)
     constants = _read_industry_constants(path("Constants.csv"))
+    cement_emissions_path = _optional_csv(dir, component, "CementCO2Emissions.csv")
+    cement_captured_path = _optional_csv(dir, component, "CementCO2Captured.csv")
+    (cement_emissions_path === nothing) == (cement_captured_path === nothing) ||
+        throw(ArgumentError(
+            "Industry: CementCO2Emissions.csv and CementCO2Captured.csv must be given " *
+            "together in $(joinpath(dir, component)); found only " *
+            something(cement_emissions_path, cement_captured_path),
+        ))
+    cement_factor(path, header) = path === nothing ? Dict{String, Float64}() :
+        _read_sector_string_values(path, ("CementPlant", header), component)
     return IndustryParams(
         steelLifetime = _read_sector_string_values(
             path("SteelPlantLifetime.csv"), ("PlantType", "Lifetime"), component;
@@ -1392,6 +1402,12 @@ function _read_industry_params_csv(dir::AbstractString)
         ),
         cementCO2CaptureRate = _read_sector_string_values(
             path("CementCO2CaptureRate.csv"), ("CementPlant", "CaptureRate"), component,
+        ),
+        cementCO2Emissions = cement_factor(
+            cement_emissions_path, "CO2Emissions_(ton_CO2/ton_cement)",
+        ),
+        cementCO2Captured = cement_factor(
+            cement_captured_path, "CO2Captured_(ton_CO2/ton_cement)",
         ),
         cementElectricityConsumption = _read_sector_plant_period_values(
             path("CementElConsumption.csv"),
