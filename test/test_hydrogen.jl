@@ -718,3 +718,350 @@ function test_hydrogen_storage_rate_model()
         end
     end
 end
+
+# ---------------------------------------------------------------------------
+# Optional initial (existing) electrolyser and reformer capacity.
+#
+# Existing capacity follows the Power convention (genInitCap): it is added to the
+# installed-capacity identity, carries no investment or fixed O&M cost, and is
+# given per strategic period. Operational costs still apply to what it produces.
+# ---------------------------------------------------------------------------
+
+const _H2_IC_ELECTROLYZER_HEADER = "Node,Period,electrolyzerInitialCapacity_in_MW\n"
+const _H2_IC_REFORMER_HEADER = "Node,Plant_type,Period,reformerInitialCapacity_in_MW_H2\n"
+
+# Copy of data/test (3 strategic periods, Germany/Denmark/France/EnergyhubEU) with hydrogen
+# imports made prohibitively expensive, so hydrogen demand has to be met by local
+# electrolysers and reformers and the baseline invests in both technologies.
+function _hydrogen_ic_dataset(root; electrolyzer = nothing, reformer = nothing)
+    mkpath(root)
+    dataset = joinpath(root, "ic_dataset")
+    cp(joinpath(pkgdir(OpenEMPIRE), "data", "test"), dataset)
+    path = joinpath(dataset, "Hydrogen", "H2TerminalCapitalCost.csv")
+    lines = readlines(path)
+    rows = [lines[1]]
+    for line in lines[2:end]
+        fields = split(line, ",")
+        fields[end] = "99999999"
+        push!(rows, join(fields, ","))
+    end
+    write(path, join(rows, "\n") * "\n")
+    if electrolyzer !== nothing
+        write(
+            joinpath(dataset, "Hydrogen", "ElectrolyzerInitialCapacity.csv"),
+            _H2_IC_ELECTROLYZER_HEADER *
+            join(("$n,$p,$v\n" for ((n, p), v) in electrolyzer), ""),
+        )
+    end
+    if reformer !== nothing
+        write(
+            joinpath(dataset, "Hydrogen", "ReformerInitialCapacity.csv"),
+            _H2_IC_REFORMER_HEADER *
+            join(("$n,$plant,$p,$v\n" for ((n, plant, p), v) in reformer), ""),
+        )
+    end
+    return dataset
+end
+
+function _hydrogen_ic_model(dataset)
+    sets, params = OpenEMPIRE.read_data(
+        dataset; format = :csv, natural_gas = true, hydrogen = true,
+    )
+    periods = OpenEMPIRE.create_timestruct(3, 5, 1, 1, 0, 0, 1)
+    params.WACC = 0.05
+    params.discountRate = 0.05
+    OpenEMPIRE.preprocess_params(
+        params, sets, periods; natural_gas = true, hydrogen = true,
+    )
+    model = JuMP.Model(HiGHS.Optimizer)
+    JuMP.set_silent(model)
+    OpenEMPIRE.create_variables(model, sets, periods; natural_gas = true, hydrogen = true)
+    OpenEMPIRE.create_constraints(
+        model, sets, params, periods; natural_gas = true, hydrogen = true,
+    )
+    discounter = Discounter(0.05, 1, periods)
+    OpenEMPIRE.create_objective(
+        model, sets, params, periods, discounter; natural_gas = true, hydrogen = true,
+    )
+    JuMP.optimize!(model)
+    @test JuMP.termination_status(model) == JuMP.MOI.OPTIMAL
+    components = OpenEMPIRE.objective_component_values(
+        model, sets, params, periods, discounter,
+    )
+    return (; model, sets, params, periods, discounter, components,
+            objective = JuMP.objective_value(model))
+end
+
+_h2_ic_value(x) = OpenEMPIRE._solution_value(x)
+
+# Variables are indexed by the period objects of their own model's time structure.
+_h2_ic_sps(run) = collect(strat_periods(run.periods))
+
+# Discounted objective cost of one MW built in `strategic_period`, as the model charges it.
+function _h2_ic_unit_cost(run, technology, index, strategic_period)
+    params = run.params.Hydrogen
+    strategic_periods = collect(strat_periods(run.periods))
+    weight = OpenEMPIRE.objective_weight(strategic_period, run.discounter)
+    wacc = OpenEMPIRE.wacc(run.params)
+    discount = OpenEMPIRE.discount_rate(run.params)
+    if technology == :electrolyzer
+        return weight * OpenEMPIRE._internalempire_investment_cost(
+            params.electrolyzerCapitalCost[index], params.electrolyzerFixedOMCost[index],
+            params.electrolyzerLifetime, strategic_period, strategic_periods, wacc, discount,
+        )
+    end
+    return weight * OpenEMPIRE._internalempire_investment_cost(
+        params.reformerCapitalCost[(technology, index)],
+        params.reformerFixedOMCost[(technology, index)],
+        params.reformerLifetime[technology], strategic_period, strategic_periods, wacc, discount,
+    )
+end
+
+function test_hydrogen_initial_capacity_inputs()
+    cases = (
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,-1\n", "must be non-negative"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,NaN\n", "value must be finite"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,abc\n", "expected a number"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,\n", "empty value"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,0,1\n", "must be positive"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1.5,1\n", "expected an integer"),
+        ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,1\nGermany,1,2\n", "Duplicate Hydrogen key"),
+        ("Node,Period,Wrong\nGermany,1,1\n", "has headers"),
+    )
+    mktempdir() do root
+        for (index, (contents, expected)) in enumerate(cases)
+            dataset = joinpath(root, "case$index")
+            cp(joinpath(pkgdir(OpenEMPIRE), "data", "test"), dataset)
+            path = joinpath(dataset, "Hydrogen", "ElectrolyzerInitialCapacity.csv")
+            write(path, contents)
+            err = try
+                OpenEMPIRE.read_data(dataset; format = :csv, natural_gas = true, hydrogen = true)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            @test occursin(expected, sprint(showerror, err))
+            @test occursin("ElectrolyzerInitialCapacity.csv", sprint(showerror, err))
+        end
+        dataset = joinpath(root, "reformer_bad_header")
+        cp(joinpath(pkgdir(OpenEMPIRE), "data", "test"), dataset)
+        write(
+            joinpath(dataset, "Hydrogen", "ReformerInitialCapacity.csv"),
+            "Node,Plant_type,Period,Wrong\nGermany,SMR,1,1\n",
+        )
+        @test_throws ArgumentError OpenEMPIRE.read_data(
+            dataset; format = :csv, natural_gas = true, hydrogen = true,
+        )
+    end
+
+    # Absent files mean no existing capacity.
+    sets, params = OpenEMPIRE.read_data(
+        joinpath(pkgdir(OpenEMPIRE), "data", "test");
+        format = :csv, natural_gas = true, hydrogen = true,
+    )
+    @test isempty(params.Hydrogen.electrolyzerInitialCapacity)
+    @test isempty(params.Hydrogen.reformerInitialCapacity)
+    periods = OpenEMPIRE.create_timestruct(3, 5, 1, 1, 0, 0, 1)
+    @test isempty(OpenEMPIRE.validate_hydrogen(params, sets, periods))
+
+    # Valid files are read into period-keyed dictionaries.
+    mktempdir() do root
+        dataset = _hydrogen_ic_dataset(
+            root;
+            electrolyzer = [(("Germany", 1), 10.0), (("France", 3), 4.5)],
+            reformer = [(("Germany", "SMR", 2), 7.0)],
+        )
+        sets, params = OpenEMPIRE.read_data(
+            dataset; format = :csv, natural_gas = true, hydrogen = true,
+        )
+        @test params.Hydrogen.electrolyzerInitialCapacity ==
+              Dict(("Germany", 1) => 10.0, ("France", 3) => 4.5)
+        @test params.Hydrogen.reformerInitialCapacity == Dict(("Germany", "SMR", 2) => 7.0)
+        @test isempty(OpenEMPIRE.validate_hydrogen(params, sets, periods))
+
+        # Semantic checks against the sets and the strategic periods.
+        params.Hydrogen.electrolyzerInitialCapacity[("Mars", 1)] = 1.0
+        params.Hydrogen.electrolyzerInitialCapacity[("Germany", 4)] = 1.0
+        params.Hydrogen.reformerInitialCapacity[("Germany", "Unobtainium", 1)] = 1.0
+        params.Hydrogen.reformerInitialCapacity[("Mars", "SMR", 1)] = 1.0
+        params.Hydrogen.reformerInitialCapacity[("Germany", "SMR", 9)] = 1.0
+        params.Hydrogen.reformerInitialCapacity[("France", "SMR", 1)] = -2.0
+        messages = join(OpenEMPIRE.validate_hydrogen(params, sets, periods), "\n")
+        @test occursin("electrolyzerInitialCapacity has unknown production node: (\"Mars\", 1)", messages)
+        @test occursin("reformerInitialCapacity has unknown reformer plant", messages)
+        @test occursin("reformerInitialCapacity has unknown reformer location", messages)
+        # Rows for periods after the active horizon are valid source data and unused.
+        @test !occursin("period outside the strategic periods", messages)
+        @test occursin("Hydrogen.reformerInitialCapacity[(\"France\", \"SMR\", 1)] must be at least 0.0", messages)
+    end
+end
+
+function test_hydrogen_initial_capacity_model()
+    mktempdir() do root
+        # --- Baseline: no initial-capacity files -------------------------------------
+        base = _hydrogen_ic_model(_hydrogen_ic_dataset(joinpath(root, "base")))
+        sps = collect(strat_periods(base.periods))
+        hydrogen = OpenEMPIRE.hydrogen_sets(base.sets)
+        nodes = hydrogen.ProductionNode
+        locations = hydrogen.ReformerLocation
+        plants = hydrogen.ReformerPlant
+        # The synthetic case must exercise both technologies, otherwise the tests below are vacuous.
+        base_elyz_built = Dict((n, i) => _h2_ic_value(base.model[:electrolyzerCapBuilt][n, sp])
+                               for n in nodes, (i, sp) in enumerate(sps))
+        base_ref_built = Dict((n, p, i) => _h2_ic_value(base.model[:reformerCapBuilt][n, p, sp])
+                              for n in locations, p in plants, (i, sp) in enumerate(sps))
+        @test sum(values(base_elyz_built)) > 1.0
+        @test sum(values(base_ref_built)) > 1.0
+        @test base.components.hydrogen_investment > 0
+        base_elyz_inst = Dict((n, i) => _h2_ic_value(base.model[:electrolyzerCapInstalled][n, sp])
+                              for n in nodes, (i, sp) in enumerate(sps))
+        base_ref_inst = Dict((n, p, i) => _h2_ic_value(base.model[:reformerCapInstalled][n, p, sp])
+                             for n in locations, p in plants, (i, sp) in enumerate(sps))
+
+        # --- 1. Backward compatibility: explicit zero rows change nothing ------------
+        zero_run = _hydrogen_ic_model(_hydrogen_ic_dataset(
+            joinpath(root, "zero");
+            electrolyzer = [(("Germany", i), 0.0) for i in 1:3],
+            reformer = [(("Germany", "SMR", i), 0.0) for i in 1:3],
+        ))
+        @test zero_run.objective ≈ base.objective rtol = 1e-9
+        for key in keys(base_elyz_inst)
+            @test _h2_ic_value(zero_run.model[:electrolyzerCapInstalled][key[1], _h2_ic_sps(zero_run)[key[2]]]) ≈
+                  base_elyz_inst[key] atol = 1e-6
+        end
+        for key in keys(base_ref_inst)
+            @test _h2_ic_value(zero_run.model[:reformerCapInstalled][key[1], key[2], _h2_ic_sps(zero_run)[key[3]]]) ≈
+                  base_ref_inst[key] atol = 1e-6
+        end
+        # Without existing capacity the installed-capacity identity has no constant term.
+        for n in nodes, sp in sps
+            @test JuMP.normalized_rhs(base.model[:hydrogen_electrolyzer_installed][n, sp]) == 0.0
+        end
+
+        # --- 2. Existing capacity equal to the baseline plan: all investment avoided -
+        covering = _hydrogen_ic_model(_hydrogen_ic_dataset(
+            joinpath(root, "covering");
+            electrolyzer = [((n, i), v) for ((n, i), v) in base_elyz_inst if v > 1e-6],
+            reformer = [((n, p, i), v) for ((n, p, i), v) in base_ref_inst if v > 1e-6],
+        ))
+        # Only the electrolyser and reformer investment cost disappears; pipelines, storage and
+        # operation are unchanged. The saving is recomputed here from the baseline builds.
+        technology_cost = sum(
+            base_elyz_built[(n, i)] * _h2_ic_unit_cost(base, :electrolyzer, i, sps[i])
+            for n in nodes, i in 1:3
+        ) + sum(
+            base_ref_built[(n, p, i)] * _h2_ic_unit_cost(base, p, i, sps[i])
+            for n in locations, p in plants, i in 1:3
+        )
+        @test technology_cost > 0
+        @test covering.objective ≈ base.objective - technology_cost rtol = 1e-9
+        @test covering.components.hydrogen_investment ≈
+              base.components.hydrogen_investment - technology_cost rtol = 1e-9
+        @test covering.components.hydrogen_reformer_operation ≈
+              base.components.hydrogen_reformer_operation rtol = 1e-7
+        for (n, i) in keys(base_elyz_inst)
+            @test _h2_ic_value(covering.model[:electrolyzerCapBuilt][n, _h2_ic_sps(covering)[i]]) ≈ 0 atol = 1e-6
+            @test _h2_ic_value(covering.model[:electrolyzerCapInstalled][n, _h2_ic_sps(covering)[i]]) ≈
+                  base_elyz_inst[(n, i)] atol = 1e-6
+        end
+        for (n, p, i) in keys(base_ref_inst)
+            @test _h2_ic_value(covering.model[:reformerCapBuilt][n, p, _h2_ic_sps(covering)[i]]) ≈ 0 atol = 1e-6
+            @test _h2_ic_value(covering.model[:reformerCapInstalled][n, p, _h2_ic_sps(covering)[i]]) ≈
+                  base_ref_inst[(n, p, i)] atol = 1e-6
+        end
+
+        # --- 3. Partial reformer capacity: build fills only the gap, cost saving is exact
+        smr_base = base_ref_inst[("Germany", "SMR", 1)]
+        @test smr_base > 300
+        partial = _hydrogen_ic_model(_hydrogen_ic_dataset(
+            joinpath(root, "partial");
+            reformer = [(("Germany", "SMR", i), 300.0) for i in 1:3],
+        ))
+        @test _h2_ic_value(partial.model[:reformerCapInstalled]["Germany", "SMR", _h2_ic_sps(partial)[1]]) ≈
+              smr_base atol = 1e-6
+        @test _h2_ic_value(partial.model[:reformerCapBuilt]["Germany", "SMR", _h2_ic_sps(partial)[1]]) ≈
+              smr_base - 300.0 atol = 1e-6
+        for (i, sp) in enumerate(_h2_ic_sps(partial))
+            @test _h2_ic_value(partial.model[:reformerCapInstalled]["Germany", "SMR", sp]) ≈
+                  _h2_ic_value(partial.model[:reformerCapBuilt]["Germany", "SMR", _h2_ic_sps(partial)[1]]) + 300.0 atol = 1e-6
+        end
+        saving = 300.0 * _h2_ic_unit_cost(base, "SMR", 1, sps[1])
+        @test saving > 0
+        @test partial.objective ≈ base.objective - saving rtol = 1e-9
+        # The investment cost per built MW is unchanged: existing capacity is not charged.
+        @test partial.components.hydrogen_investment ≈
+              base.components.hydrogen_investment - saving rtol = 1e-9
+
+        # --- 4. Electrolyser: existing capacity starting in period 2 ------------------
+        elyz_gap = base_elyz_built[("France", 2)]
+        @test elyz_gap > 2000
+        electrolyzer_run = _hydrogen_ic_model(_hydrogen_ic_dataset(
+            joinpath(root, "electrolyzer");
+            electrolyzer = [(("France", 2), 2000.0), (("France", 3), 2000.0)],
+        ))
+        @test _h2_ic_value(electrolyzer_run.model[:electrolyzerCapBuilt]["France", _h2_ic_sps(electrolyzer_run)[2]]) ≈
+              elyz_gap - 2000.0 atol = 1e-6
+        for i in 2:3
+            @test _h2_ic_value(electrolyzer_run.model[:electrolyzerCapInstalled]["France", _h2_ic_sps(electrolyzer_run)[i]]) ≈
+                  base_elyz_inst[("France", i)] atol = 1e-6
+        end
+        electrolyzer_saving = 2000.0 * _h2_ic_unit_cost(base, :electrolyzer, 2, sps[2])
+        @test electrolyzer_run.objective ≈ base.objective - electrolyzer_saving rtol = 1e-9
+
+        # --- 5. Declining existing capacity across strategic periods -----------------
+        declining = [500.0, 300.0, 100.0]
+        decline_run = _hydrogen_ic_model(_hydrogen_ic_dataset(
+            joinpath(root, "declining");
+            reformer = [(("Germany", "SMR", i), declining[i]) for i in 1:3],
+        ))
+        lifetime = decline_run.params.Hydrogen.reformerLifetime["SMR"]
+        dsps = _h2_ic_sps(decline_run)
+        for (i, sp) in enumerate(dsps)
+            installed = _h2_ic_value(decline_run.model[:reformerCapInstalled]["Germany", "SMR", sp])
+            active = sum(
+                _h2_ic_value(decline_run.model[:reformerCapBuilt]["Germany", "SMR", spp])
+                for spp in dsps[1:i]
+                if OpenEMPIRE.duration_aggr(spp, sp, dsps) <= lifetime - OpenEMPIRE.duration_strat(sp)
+            )
+            # installed = active investments + the existing capacity of that very period
+            @test installed ≈ active + declining[i] atol = 1e-6
+            @test installed >= declining[i] - 1e-9
+        end
+        # Existing capacity only ever lowers the investment bill.
+        @test decline_run.objective < base.objective
+        @test decline_run.components.hydrogen_investment < base.components.hydrogen_investment
+
+        # --- 6. Reporting: Built excludes and Installed includes existing capacity ---
+        mktempdir() do output_dir
+            solution_dir = OpenEMPIRE.write_solution_tables(
+                output_dir, partial.model, partial.sets, partial.params, partial.periods,
+            )
+            rows = collect(CSV.File(joinpath(solution_dir, "hydrogenReformerCapacity.csv")))
+            row = only(r for r in rows if r.Node == "Germany" && r.Plant == "SMR" && r.Period == 1)
+            @test row.Built_MW_H2 ≈ smr_base - 300.0 atol = 1e-6
+            @test row.Installed_MW_H2 ≈ smr_base atol = 1e-6
+            row = only(r for r in rows if r.Node == "Germany" && r.Plant == "SMR" && r.Period == 3)
+            @test row.Built_MW_H2 ≈ 0 atol = 1e-6
+            @test row.Installed_MW_H2 ≈ smr_base atol = 1e-6
+        end
+        mktempdir() do output_dir
+            solution_dir = OpenEMPIRE.write_solution_tables(
+                output_dir, electrolyzer_run.model, electrolyzer_run.sets,
+                electrolyzer_run.params, electrolyzer_run.periods,
+            )
+            rows = collect(CSV.File(joinpath(solution_dir, "hydrogenElectrolyzerCapacity.csv")))
+            row = only(r for r in rows if r.Node == "France" && r.Period == 2)
+            @test row.Built_MW ≈ elyz_gap - 2000.0 atol = 1e-6
+            @test row.Installed_MW ≈ elyz_gap atol = 1e-6
+            row = only(r for r in rows if r.Node == "France" && r.Period == 1)
+            sp1 = _h2_ic_sps(electrolyzer_run)[1]
+            @test row.Built_MW ≈
+                  _h2_ic_value(electrolyzer_run.model[:electrolyzerCapBuilt]["France", sp1]) atol = 1e-6
+            @test row.Installed_MW ≈
+                  _h2_ic_value(electrolyzer_run.model[:electrolyzerCapInstalled]["France", sp1]) atol = 1e-6
+            # No existing capacity in period 1, so Installed equals Built.
+            @test row.Installed_MW ≈ row.Built_MW atol = 1e-6
+        end
+    end
+end

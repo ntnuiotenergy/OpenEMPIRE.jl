@@ -997,6 +997,28 @@ function _read_sector_pair_values(path, headers, sector)
     return values
 end
 
+# Optional existing-capacity tables follow the Power genInitCap layout:
+# Node, technology (if any), Period, capacity in MW. Rows not listed mean zero.
+function _read_hydrogen_initial_capacity(path, headers, sector; plant_column::Bool)
+    rows = _validated_sector_rows(path, headers, sector)
+    values = plant_column ? Dict{HydrogenNodePlantPeriod, Float64}() : Dict{HydrogenNodePeriod, Float64}()
+    for (index, row) in enumerate(rows)
+        row_number = index + 1
+        node = _sector_string(path, row_number, headers[1], row[1], sector)
+        if plant_column
+            plant = _sector_string(path, row_number, headers[2], row[2], sector)
+            period = _sector_period(path, row_number, headers[3], row[3], sector)
+            value = _sector_nonnegative(path, row_number, headers[4], row[4], sector)
+            _insert_unique_sector!(values, (node, plant, period), value, path, row_number, sector)
+        else
+            period = _sector_period(path, row_number, headers[2], row[2], sector)
+            value = _sector_nonnegative(path, row_number, headers[3], row[3], sector)
+            _insert_unique_sector!(values, (node, period), value, path, row_number, sector)
+        end
+    end
+    return values
+end
+
 function _read_sector_string_values(path, headers, sector; positive::Bool = false)
     rows = _validated_sector_rows(path, headers, sector)
     values = Dict{String, Float64}()
@@ -1240,6 +1262,22 @@ function _read_hydrogen_params_csv(dir::AbstractString)
         value > 0 || throw(ArgumentError("Hydrogen reformer lifetime must be positive for $plant"))
         _insert_unique_sector!(
             hydrogen.reformerLifetime, plant, value, lifetime_path, row_number, component,
+        )
+    end
+    electrolyzer_initial_path = _optional_csv(dir, component, "ElectrolyzerInitialCapacity.csv")
+    if electrolyzer_initial_path !== nothing
+        hydrogen.electrolyzerInitialCapacity = _read_hydrogen_initial_capacity(
+            electrolyzer_initial_path,
+            ("Node", "Period", "electrolyzerInitialCapacity_in_MW"), component;
+            plant_column = false,
+        )
+    end
+    reformer_initial_path = _optional_csv(dir, component, "ReformerInitialCapacity.csv")
+    if reformer_initial_path !== nothing
+        hydrogen.reformerInitialCapacity = _read_hydrogen_initial_capacity(
+            reformer_initial_path,
+            ("Node", "Plant_type", "Period", "reformerInitialCapacity_in_MW_H2"), component;
+            plant_column = true,
         )
     end
     return hydrogen

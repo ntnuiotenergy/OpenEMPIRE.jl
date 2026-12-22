@@ -316,6 +316,12 @@
       "sha256": "c2c7590ce55c6a8cd1e974b2d70875b4273fd66def570860230aa2457e51c740"
     },
     {
+      "path": "Hydrogen/ElectrolyzerInitialCapacity.csv",
+      "bytes": 3518,
+      "rows": 252,
+      "sha256": "5dab3f2d9de1540caad09fab6db91e7ba8092fd0102704f3b1ee9bf821759789"
+    },
+    {
       "path": "Hydrogen/ElectrolyzerLifetime.csv",
       "bytes": 18,
       "rows": 1,
@@ -452,6 +458,12 @@
       "bytes": 423,
       "rows": 21,
       "sha256": "57bde5d456b14c5965e54c3e9cd45c58540668b3ba197114666c3383b8de9571"
+    },
+    {
+      "path": "Hydrogen/ReformerInitialCapacity.csv",
+      "bytes": 15974,
+      "rows": 735,
+      "sha256": "8e33fc915fd6c467fa7a4e4c74e6080413eb16b6be0816ead0b7b3e3a307ce87"
     },
     {
       "path": "Hydrogen/ReformerLifetime.csv",
@@ -1235,9 +1247,9 @@
     },
     {
       "path": "hydrogen_conversion_manifest.json",
-      "bytes": 11060,
+      "bytes": 11526,
       "rows": null,
-      "sha256": "3f20ce7f631d8ec2983bcd146fd0cb86b8e9a8f0119464ac54ac880ed2959979"
+      "sha256": "7bd8254fc05466d667a5c5f5c933a9eded552caef2d3e46ead0c6c23a11ce7b6"
     },
     {
       "path": "industry_conversion_manifest.json",

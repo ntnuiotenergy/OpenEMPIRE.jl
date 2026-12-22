@@ -46,6 +46,18 @@ dataset manifest SHA-256 hashes.
   the Danish Energy Agency Technology Data for Energy Storage (v0011, sheets 151c and
   151a), and `StorageCompressionPower.csv` replaces the `storage_compression_mwh_per_ton`
   constant. Hydrogen storage results can therefore differ from InternalEMPIRE.
+- `ElectrolyzerInitialCapacity.csv` and `ReformerInitialCapacity.csv` come from
+  `Hydrogen.xlsx::InitialCapacity` when the workbook has that sheet (two description
+  rows, then `Nodes, Types, Period, InitialCapacity`). `Types` is `Electrolyzer`
+  (MWe) or a plant in `ReformerPlants` (MW H2, LHV). The converter starts from
+  complete tables of zeros and writes the sheet's rows over them, so a node, plant or
+  period the sheet leaves out has no existing capacity, and a workbook without the
+  sheet gives all zeros. An unknown type, a node outside `ProductionNodes` or
+  `ReformerLocations`, a duplicate row or a negative value stops the conversion.
+  `hydrogen_conversion_manifest.json` records `initial_capacity_sheet_present` and
+  `initial_capacity_nonzero_rows`, so an all-zero conversion is visible.
+  InternalEMPIRE does not read the sheet yet, so non-zero values give results that
+  differ from InternalEMPIRE. Checks: `python scripts/test_hydrogen_initial_capacity.py`.
 
 ## Signed reformer electricity coefficient
 

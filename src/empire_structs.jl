@@ -33,6 +33,7 @@ const HydrogenPlantPeriod = Tuple{String, Int}
 const HydrogenNodeStorage = Tuple{String, String}
 const HydrogenNodeTerminalPeriod = Tuple{String, String, Int}
 const HydrogenNodePeriod = Tuple{String, Int}
+const HydrogenNodePlantPeriod = Tuple{String, String, Int}
 
 const IndustryPlantPeriod = Tuple{String, Int}
 const IndustryNodePlant = Tuple{String, String}
@@ -91,6 +92,10 @@ Base.@kwdef mutable struct HydrogenParams
     electrolyzerFixedOMCost::Dict{Int, Float64} = Dict{Int, Float64}()
     electrolyzerPowerUse::Dict{Int, Float64} = Dict{Int, Float64}()
     electrolyzerLifetime::Float64 = 0.0
+    # Optional existing capacity, by strategic period (MW electricity in / MW H2 out).
+    # Empty means no existing capacity. It carries no investment or fixed O&M cost.
+    electrolyzerInitialCapacity::Dict{HydrogenNodePeriod, Float64} = Dict{HydrogenNodePeriod, Float64}()
+    reformerInitialCapacity::Dict{HydrogenNodePlantPeriod, Float64} = Dict{HydrogenNodePlantPeriod, Float64}()
     reformerCapitalCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
     reformerFixedOMCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
     reformerVariableOMCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
@@ -779,6 +784,8 @@ function _check_hydrogen_params!(
         ("electrolyzerCapitalCost", hydrogen.electrolyzerCapitalCost),
         ("electrolyzerFixedOMCost", hydrogen.electrolyzerFixedOMCost),
         ("electrolyzerPowerUse", hydrogen.electrolyzerPowerUse),
+        ("electrolyzerInitialCapacity", hydrogen.electrolyzerInitialCapacity),
+        ("reformerInitialCapacity", hydrogen.reformerInitialCapacity),
         ("reformerCapitalCost", hydrogen.reformerCapitalCost),
         ("reformerFixedOMCost", hydrogen.reformerFixedOMCost),
         ("reformerVariableOMCost", hydrogen.reformerVariableOMCost),
@@ -841,6 +848,14 @@ function _check_hydrogen_params!(
     terminal_set = Set(hsets.Terminal)
     co2_nodes = Set(hsets.CO2SequestrationNode)
     generator_set = Set(generators(sets))
+    reformer_locations = Set(hsets.ReformerLocation)
+    for key in keys(hydrogen.electrolyzerInitialCapacity)
+        key[1] in production_nodes || push!(errs, "Hydrogen.electrolyzerInitialCapacity has unknown production node: $key")
+    end
+    for key in keys(hydrogen.reformerInitialCapacity)
+        key[1] in reformer_locations || push!(errs, "Hydrogen.reformerInitialCapacity has unknown reformer location: $key")
+        key[2] in reformer_plants || push!(errs, "Hydrogen.reformerInitialCapacity has unknown reformer plant: $key")
+    end
     for (key, _) in hydrogen.storageMaxCapacity
         key[1] in production_nodes || push!(errs, "Hydrogen.storageMaxCapacity has unknown node: $key")
         key[2] in storage_set || push!(errs, "Hydrogen.storageMaxCapacity has unknown storage: $key")
