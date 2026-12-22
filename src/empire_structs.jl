@@ -106,6 +106,9 @@ Base.@kwdef mutable struct HydrogenParams
     storageFixedOMCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
     storageLifetime::Dict{String, Float64} = Dict{String, Float64}()
     storageMaxCapacity::Dict{HydrogenNodeStorage, Float64} = Dict{HydrogenNodeStorage, Float64}()
+    # Maximum charge and discharge per hour as a fraction of installed tonnes (1/h).
+    storageChargeRate::Dict{String, Float64} = Dict{String, Float64}()
+    storageDischargeRate::Dict{String, Float64} = Dict{String, Float64}()
     terminalInitialCapacity::Dict{HydrogenNodeTerminalPeriod, Float64} = Dict{HydrogenNodeTerminalPeriod, Float64}()
     terminalCapitalCost::Dict{HydrogenNodeTerminalPeriod, Float64} = Dict{HydrogenNodeTerminalPeriod, Float64}()
     terminalFixedOMCost::Dict{HydrogenNodeTerminalPeriod, Float64} = Dict{HydrogenNodeTerminalPeriod, Float64}()
@@ -124,7 +127,7 @@ Base.@kwdef mutable struct HydrogenParams
     co2PipelineLifetime::Float64 = 0.0
     hydrogenMWhPerTon::Float64 = 33.3
     storageInitialFraction::Float64 = 0.5
-    storageCompressionMWhPerTon::Float64 = 0.333
+    storageCompressionMWhPerTon::Dict{String, Float64} = Dict{String, Float64}()
     pipelineCompressorStaticMWhPerTon::Float64 = 1.0
     pipelineLifetime::Float64 = 40.0
     pipelineLeakageFractionPerKM::Float64 = 5e-6
@@ -757,7 +760,6 @@ function _check_hydrogen_params!(
         ("co2PipelineLifetime", hydrogen.co2PipelineLifetime, true, false),
         ("hydrogenMWhPerTon", hydrogen.hydrogenMWhPerTon, true, false),
         ("storageInitialFraction", hydrogen.storageInitialFraction, false, true),
-        ("storageCompressionMWhPerTon", hydrogen.storageCompressionMWhPerTon, false, false),
         ("pipelineCompressorStaticMWhPerTon", hydrogen.pipelineCompressorStaticMWhPerTon, false, false),
         ("pipelineLifetime", hydrogen.pipelineLifetime, true, false),
         ("pipelineLeakageFractionPerKM", hydrogen.pipelineLeakageFractionPerKM, false, true),
@@ -789,6 +791,7 @@ function _check_hydrogen_params!(
         ("storageFixedOMCost", hydrogen.storageFixedOMCost),
         ("storageLifetime", hydrogen.storageLifetime),
         ("storageMaxCapacity", hydrogen.storageMaxCapacity),
+        ("storageCompressionMWhPerTon", hydrogen.storageCompressionMWhPerTon),
         ("terminalInitialCapacity", hydrogen.terminalInitialCapacity),
         ("terminalCapitalCost", hydrogen.terminalCapitalCost),
         ("terminalFixedOMCost", hydrogen.terminalFixedOMCost),
@@ -805,6 +808,8 @@ function _check_hydrogen_params!(
         _check_hydrogen_values!(errs, name, values)
     end
     _check_hydrogen_values!(errs, "reformerEfficiency", hydrogen.reformerEfficiency; max = 1.0)
+    _check_hydrogen_values!(errs, "storageChargeRate", hydrogen.storageChargeRate; max = 1.0)
+    _check_hydrogen_values!(errs, "storageDischargeRate", hydrogen.storageDischargeRate; max = 1.0)
     for (key, value) in hydrogen.reformerEfficiency
         value > 0 || push!(errs, "Hydrogen.reformerEfficiency[$key] must be positive")
     end
@@ -819,6 +824,8 @@ function _check_hydrogen_params!(
         ("reformerLifetime", hydrogen.reformerLifetime),
         ("storageLifetime", hydrogen.storageLifetime),
         ("terminalLifetime", hydrogen.terminalLifetime),
+        ("storageChargeRate", hydrogen.storageChargeRate),
+        ("storageDischargeRate", hydrogen.storageDischargeRate),
     )
         for (key, value) in values
             value > 0 || push!(errs, "Hydrogen.$name[$key] must be positive")
@@ -923,6 +930,12 @@ function _check_hydrogen_params!(
         push!(errs, "Hydrogen.reformerLifetime does not exactly cover ReformerPlant")
     Set(keys(hydrogen.storageLifetime)) == storage_set ||
         push!(errs, "Hydrogen.storageLifetime does not exactly cover Storage")
+    Set(keys(hydrogen.storageChargeRate)) == storage_set ||
+        push!(errs, "Hydrogen.storageChargeRate does not exactly cover Storage")
+    Set(keys(hydrogen.storageDischargeRate)) == storage_set ||
+        push!(errs, "Hydrogen.storageDischargeRate does not exactly cover Storage")
+    Set(keys(hydrogen.storageCompressionMWhPerTon)) == storage_set ||
+        push!(errs, "Hydrogen.storageCompressionMWhPerTon does not exactly cover Storage")
     Set(keys(hydrogen.terminalLifetime)) == terminal_set ||
         push!(errs, "Hydrogen.terminalLifetime does not exactly cover Terminal")
     return

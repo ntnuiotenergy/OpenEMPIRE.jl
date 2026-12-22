@@ -1047,7 +1047,6 @@ function _read_hydrogen_constants(path)
     expected = Set((
         "hydrogen_mwh_per_ton",
         "storage_initial_fraction",
-        "storage_compression_mwh_per_ton",
         "pipeline_compressor_static_mwh_per_ton",
         "hydrogen_pipeline_lifetime_years",
         "pipeline_leakage_fraction_per_km",
@@ -1057,7 +1056,11 @@ function _read_hydrogen_constants(path)
         "terminal_eur_per_kg_to_eur_per_ton",
         "hours_per_year",
     ))
-    Set(keys(values)) == expected || throw(ArgumentError(
+    # storage_compression_mwh_per_ton is replaced by StorageCompressionPower.csv. It is
+    # still accepted, and used when that file is missing, so existing datasets
+    # (including ones with their own value) run unchanged.
+    found = setdiff(Set(keys(values)), ("storage_compression_mwh_per_ton",))
+    found == expected || throw(ArgumentError(
         "Hydrogen constants inventory mismatch in $path; expected $(sort!(collect(expected))), " *
         "got $(sort!(collect(keys(values))))",
     ))
@@ -1069,6 +1072,13 @@ function _read_hydrogen_params_csv(dir::AbstractString)
     h2path(filename) = _required_csv(dir, component, filename)
     co2path(filename) = _required_csv(dir, "CO2", filename)
     constants = _read_hydrogen_constants(h2path("Constants.csv"))
+    # Optional per-storage-type inputs: a missing file gives `default` for every type.
+    storages = _read_sector_vector(h2path("H2Storages.csv"), "H2Storages", component)
+    function storage_values(filename, header, default; positive = false)
+        path = _optional_csv(dir, component, filename)
+        path === nothing && return Dict(storage => default for storage in storages)
+        return _read_sector_string_values(path, ("H2Storage", header), component; positive)
+    end
     hydrogen = HydrogenParams(
         electrolyzerCapitalCost = _read_sector_period_values(
             h2path("ElectrolyzerPlantCapitalCost.csv"),
@@ -1137,6 +1147,16 @@ function _read_hydrogen_params_csv(dir::AbstractString)
             h2path("StorageMaxCapacity.csv"),
             ("Node", "H2Storage", "Max_capacity_[ton]"), component,
         ),
+        storageChargeRate = storage_values(
+            "StorageChargeRate.csv", "Charge_rate_(1/h)", 1.0; positive = true,
+        ),
+        storageDischargeRate = storage_values(
+            "StorageDischargeRate.csv", "Discharge_rate_(1/h)", 1.0; positive = true,
+        ),
+        storageCompressionMWhPerTon = storage_values(
+            "StorageCompressionPower.csv", "Compression_(MWh/ton)",
+            get(constants, "storage_compression_mwh_per_ton", 0.333),
+        ),
         terminalInitialCapacity = _read_hydrogen_terminal_period_values(
             h2path("H2TerminalCapacity.csv"),
             ("H2TerminalNodes", "H2Terminals", "Period", "Capacity_(ton/hr)"), component,
@@ -1200,7 +1220,6 @@ function _read_hydrogen_params_csv(dir::AbstractString)
         ),
         hydrogenMWhPerTon = constants["hydrogen_mwh_per_ton"],
         storageInitialFraction = constants["storage_initial_fraction"],
-        storageCompressionMWhPerTon = constants["storage_compression_mwh_per_ton"],
         pipelineCompressorStaticMWhPerTon = constants["pipeline_compressor_static_mwh_per_ton"],
         pipelineLifetime = constants["hydrogen_pipeline_lifetime_years"],
         pipelineLeakageFractionPerKM = constants["pipeline_leakage_fraction_per_km"],

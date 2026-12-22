@@ -122,6 +122,9 @@ SCHEMAS.update({
     "Hydrogen/StorageFixedOMCost.csv": ("H2Storage", "Period", "O&M_cost_per_kg_H2"),
     "Hydrogen/StorageMaxCapacity.csv": ("Node", "H2Storage", "Max_capacity_[ton]"),
     "Hydrogen/StorageLifetime.csv": ("H2Storage", "Lifetime"),
+    "Hydrogen/StorageChargeRate.csv": ("H2Storage", "Charge_rate_(1/h)"),
+    "Hydrogen/StorageDischargeRate.csv": ("H2Storage", "Discharge_rate_(1/h)"),
+    "Hydrogen/StorageCompressionPower.csv": ("H2Storage", "Compression_(MWh/ton)"),
     "Hydrogen/H2TerminalCapitalCost.csv": ("H2TerminalNodes", "H2Terminals", "Period", "CapitalCost_(EUR/ton/h)"),
     "Hydrogen/H2TerminalFixedOM.csv": ("H2TerminalNodes", "H2Terminals", "Period", "FixedOM_(EUR/ton/h)"),
     "Hydrogen/H2TerminalLifetime.csv": ("H2Terminals", "importLifetime"),
@@ -689,7 +692,6 @@ def validate_hydrogen_tables(dataset: Path, base_manifest: dict[str, object]) ->
     expected_scalars = {
         "hydrogen_mwh_per_ton": 33.3,
         "storage_initial_fraction": 0.5,
-        "storage_compression_mwh_per_ton": 0.333,
         "pipeline_compressor_static_mwh_per_ton": 1.0,
         "hydrogen_pipeline_lifetime_years": 40.0,
         "pipeline_leakage_fraction_per_km": 0.000005,
@@ -756,6 +758,9 @@ def validate_hydrogen_tables(dataset: Path, base_manifest: dict[str, object]) ->
     for relative, key_column, value_column, expected_values in (
         ("Hydrogen/ReformerLifetime.csv", "elyzerLifetime", "SMRLifetime", reformers),
         ("Hydrogen/StorageLifetime.csv", "H2Storage", "Lifetime", storages),
+        ("Hydrogen/StorageChargeRate.csv", "H2Storage", "Charge_rate_(1/h)", storages),
+        ("Hydrogen/StorageDischargeRate.csv", "H2Storage", "Discharge_rate_(1/h)", storages),
+        ("Hydrogen/StorageCompressionPower.csv", "H2Storage", "Compression_(MWh/ton)", storages),
         ("Hydrogen/H2TerminalLifetime.csv", "H2Terminals", "importLifetime", terminals),
     ):
         _validate_complete_numeric_table(

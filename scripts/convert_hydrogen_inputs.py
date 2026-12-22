@@ -78,7 +78,6 @@ RELATION_SET_SHEETS = {"H2TerminalsOfNode": [0, 1]}
 SCALARS = (
     ("hydrogen_mwh_per_ton", 33.3, "MWh/tonne", "empire.py hydrogen_MWhPerTon"),
     ("storage_initial_fraction", 0.5, "fraction", "empire.py hydrogenStorageInitOperational"),
-    ("storage_compression_mwh_per_ton", 0.333, "MWh/tonne", "empire.py 0.01*33.3"),
     ("pipeline_compressor_static_mwh_per_ton", 1.0, "MWh/tonne", "empire.py hard-coded"),
     ("hydrogen_pipeline_lifetime_years", 40.0, "years", "empire.py Param default"),
     ("pipeline_leakage_fraction_per_km", 0.000005, "fraction/km", "empire.py 0.005e-3"),
@@ -88,6 +87,25 @@ SCALARS = (
     ("terminal_eur_per_kg_to_eur_per_ton", 1000.0, "kg/tonne", "empire.py hard-coded"),
     ("hours_per_year", 8760.0, "hour/year", "empire.py hard-coded"),
 )
+
+# Not InternalEMPIRE inputs: Danish Energy Agency Technology Data for Energy Storage
+# (v0011), sheets 151c (salt cavern) and 151a (steel tank, 200 bar). Rates are fractions
+# of installed tonnes per hour; StorageCompressionPower replaces the former
+# storage_compression_mwh_per_ton constant.
+STORAGE_TECHNOLOGY_TABLES = {
+    "StorageChargeRate": (
+        ("H2Storage", "Charge_rate_(1/h)"),
+        (("SaltCavern", 0.0012), ("SteelTank", 0.05)),
+    ),
+    "StorageDischargeRate": (
+        ("H2Storage", "Discharge_rate_(1/h)"),
+        (("SaltCavern", 0.0042), ("SteelTank", 1.0)),
+    ),
+    "StorageCompressionPower": (
+        ("H2Storage", "Compression_(MWh/ton)"),
+        (("SaltCavern", 0.333), ("SteelTank", 4.0)),
+    ),
+}
 
 UNUSED_SOURCE_INPUTS = {
     "Hydrogen.xlsx::ElectrolyzerStackCapitalCost": (
@@ -502,6 +520,10 @@ def main(argv=None) -> None:
         pd.DataFrame(SCALARS, columns=("Parameter", "Value", "Unit", "Source")),
         target / "Hydrogen" / "Constants.csv",
     )
+    for table, (columns, rows) in STORAGE_TECHNOLOGY_TABLES.items():
+        write_csv(
+            pd.DataFrame(rows, columns=columns), target / "Hydrogen" / f"{table}.csv"
+        )
     write_manifest(
         provenance,
         target,

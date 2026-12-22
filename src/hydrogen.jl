@@ -376,7 +376,7 @@ function create_hydrogen_constraints!(
             operational_period in periods,
         ],
         emp[:hydrogenStorageCompressionPower][node, storage, operational_period] ==
-            params.storageCompressionMWhPerTon *
+            params.storageCompressionMWhPerTon[storage] *
             emp[:hydrogenStorageCharge][node, storage, operational_period],
     )
     @constraint(
@@ -413,6 +413,31 @@ function create_hydrogen_constraints!(
             operational_period in strategic_period,
         ],
         emp[:hydrogenStorageLevel][node, storage, operational_period] <=
+            emp[:hydrogenStorageCapInstalled][node, storage, strategic_period],
+    )
+    # Charge and discharge are tonnes per operational period, and the rates are a
+    # fraction of installed tonnes per hour, so the limit scales with the period
+    # duration in hours. Every time structure from create_timestruct has 1 h periods.
+    @constraint(
+        emp,
+        hydrogen_storage_charge_rate[
+            (node, storage) in storage_pairs,
+            strategic_period in strategic_periods,
+            operational_period in strategic_period,
+        ],
+        emp[:hydrogenStorageCharge][node, storage, operational_period] <=
+            params.storageChargeRate[storage] * duration(operational_period) *
+            emp[:hydrogenStorageCapInstalled][node, storage, strategic_period],
+    )
+    @constraint(
+        emp,
+        hydrogen_storage_discharge_rate[
+            (node, storage) in storage_pairs,
+            strategic_period in strategic_periods,
+            operational_period in strategic_period,
+        ],
+        emp[:hydrogenStorageDischarge][node, storage, operational_period] <=
+            params.storageDischargeRate[storage] * duration(operational_period) *
             emp[:hydrogenStorageCapInstalled][node, storage, strategic_period],
     )
     @constraint(
