@@ -71,6 +71,7 @@ end
     test_hydrogen_storage_rate_model()
     test_hydrogen_initial_capacity_inputs()
     test_hydrogen_initial_capacity_model()
+    test_hydrogen_without_import_terminals()
 end
 
 @testset "Industry foundation" begin
