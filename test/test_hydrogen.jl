@@ -822,6 +822,75 @@ function _h2_ic_unit_cost(run, technology, index, strategic_period)
     )
 end
 
+const _H2_TERMINAL_TABLES = (
+    "H2Terminals.csv",
+    "H2TerminalNodes.csv",
+    "H2TerminalsOfNode.csv",
+    "H2TerminalCapitalCost.csv",
+    "H2TerminalFixedOM.csv",
+    "H2TerminalLifetime.csv",
+    "H2TerminalPrice.csv",
+    "H2TerminalCapacity.csv",
+)
+
+# A dataset with no hydrogen import terminals (InternalEMPIRE with H2_IMPORT off) keeps
+# the terminal tables as header-only files. Such a model must equal one whose terminals
+# exist but are priced out.
+function test_hydrogen_without_import_terminals()
+    mktempdir() do root
+        priced_out = _hydrogen_storage_dataset(joinpath(root, "priced_out"))
+        no_terminals = _hydrogen_storage_dataset(joinpath(root, "no_terminals"))
+        for name in _H2_TERMINAL_TABLES
+            path = joinpath(no_terminals, "Hydrogen", name)
+            write(path, first(readlines(path)) * "\n")
+        end
+
+        sets, params = _h2_storage_read(no_terminals)
+        hydrogen = OpenEMPIRE.hydrogen_sets(sets)
+        @test isempty(hydrogen.TerminalNode)
+        @test isempty(hydrogen.Terminal)
+        @test isempty(hydrogen.TerminalsOfNode)
+        @test isempty(params.Hydrogen.terminalPrice)
+        @test isempty(params.Hydrogen.terminalLifetime)
+        periods = OpenEMPIRE.create_timestruct(2, 5, 1, 24, 0, 0, 1)
+        @test isempty(OpenEMPIRE.validate_hydrogen(params, sets, periods))
+
+        with_terminals = _hydrogen_storage_model(priced_out)
+        without_terminals = _hydrogen_storage_model(no_terminals)
+        @test isempty(without_terminals.model[:hydrogenImportCapBuilt])
+        @test without_terminals.objective ≈ with_terminals.objective rtol = 1e-6
+
+        # Only the terminal tables may be header-only: an empty production-node table
+        # is still a truncated input.
+        truncated = joinpath(root, "truncated")
+        cp(joinpath(pkgdir(OpenEMPIRE), "data", "test"), truncated)
+        path = joinpath(truncated, "Hydrogen", "ProductionNodes.csv")
+        write(path, first(readlines(path)) * "\n")
+        err = try
+            _h2_storage_read(truncated)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("Hydrogen CSV is empty", sprint(showerror, err))
+
+        # A header-only terminal table must still carry the expected header.
+        bad_header = joinpath(root, "bad_header")
+        cp(no_terminals, bad_header)
+        write(joinpath(bad_header, "Hydrogen", "H2TerminalPrice.csv"),
+              "H2TerminalNodes,H2Terminals,Period,Wrong\n")
+        err = try
+            _h2_storage_read(bad_header)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("has headers", sprint(showerror, err))
+    end
+end
+
 function test_hydrogen_initial_capacity_inputs()
     cases = (
         ("Node,Period,electrolyzerInitialCapacity_in_MW\nGermany,1,-1\n", "must be non-negative"),
