@@ -479,6 +479,8 @@ function test_runner_solver_result_extraction()
         "result_count" => infeasible_result.result_count,
         "has_values" => false,
         "is_solved_and_feasible" => false,
+        "solution_quality" => "none",
+        "raw_status" => infeasible_result.raw_status,
         "objective_value" => nothing,
         "objective_components" => nothing,
     )
@@ -505,6 +507,8 @@ function test_runner_solver_result_extraction()
     @test optimal_result.result_count == 1
     @test optimal_result.has_values
     @test optimal_result.solved_and_feasible
+    @test optimal_result.quality == "optimal"
+    @test _run_status_label(optimal_result, true) == "complete"
     @test optimal_result.objective ≈ 1.0
     @test optimal_result.objective_components.test_component ≈ 1.0
     @test components_called[]
@@ -517,6 +521,8 @@ function test_runner_solver_result_extraction()
         result_count = 0,
         has_values = false,
         solved_and_feasible = false,
+        quality = "not_optimized",
+        raw_status = nothing,
         objective = nothing,
         objective_components = nothing,
         solve_seconds = 0.0,
@@ -540,5 +546,81 @@ function test_runner_solver_result_extraction()
     @test not_optimized_manifest["solution"]["objective_value"] ==
           "not_optimized"
 
+    test_runner_nonoptimal_solution_handling()
+    return nothing
+end
+
+# A solve that stops short of its tolerances but leaves a feasible point (a stalled
+# barrier without crossover) still writes results, flagged as not optimal.
+function test_runner_nonoptimal_solution_handling()
+    MOI = JuMP.MOI
+    @test _solution_quality(nothing, nothing, false) == "not_optimized"
+    @test _solution_quality(MOI.OPTIMAL, MOI.FEASIBLE_POINT, true) == "optimal"
+    for termination in (MOI.LOCALLY_SOLVED, MOI.NUMERICAL_ERROR, MOI.ITERATION_LIMIT,
+                        MOI.TIME_LIMIT, MOI.SLOW_PROGRESS)
+        @test _solution_quality(termination, MOI.FEASIBLE_POINT, true) ==
+              "feasible_not_optimal"
+    end
+    # No values, an unverified point, or a non-usable ending give no results.
+    @test _solution_quality(MOI.NUMERICAL_ERROR, MOI.FEASIBLE_POINT, false) == "none"
+    @test _solution_quality(MOI.NUMERICAL_ERROR, MOI.UNKNOWN_RESULT_STATUS, true) == "none"
+    @test _solution_quality(MOI.TIME_LIMIT, MOI.NEARLY_FEASIBLE_POINT, true) == "none"
+    @test _solution_quality(MOI.INFEASIBLE, MOI.FEASIBLE_POINT, true) == "none"
+    @test _solution_quality(MOI.OPTIMAL, MOI.NO_SOLUTION, false) == "none"
+
+    stalled = (
+        termination = MOI.LOCALLY_SOLVED,
+        primal_status = MOI.FEASIBLE_POINT,
+        dual_status = MOI.FEASIBLE_POINT,
+        result_count = 1,
+        has_values = true,
+        solved_and_feasible = true,
+        quality = "feasible_not_optimal",
+        raw_status = "Unable to satisfy optimality tolerances; a sub-optimal solution is available.",
+        objective = 9.1147e13,
+        objective_components = nothing,
+        objective_bound = 9.1146e13,
+        relative_gap = nothing,
+        solver_diagnostics = Dict{String, Any}("BarIterCount" => 454, "ConstrVio" => 0.36),
+        solve_seconds = 1.0,
+    )
+    @test _solver_run_state(stalled, true) == (true, nothing)
+    @test _run_status_label(stalled, true) == "complete_not_optimal"
+    manifest = Dict{String, Any}("timings" => Dict{String, Any}())
+    succeeded, recorded_error = _finalize_run_manifest!(
+        manifest,
+        stalled,
+        true;
+        summary_path = "/tmp/summary.txt",
+        scenario_artifact = nothing,
+        perf_enabled = false,
+        wall_seconds = 1.0,
+    )
+    @test succeeded
+    @test recorded_error === nothing
+    @test manifest["status"] == "complete_not_optimal"
+    @test manifest["solution"]["solution_quality"] == "feasible_not_optimal"
+    @test manifest["solution"]["raw_status"] == stalled.raw_status
+    @test manifest["solution"]["objective_value"] == 9.1147e13
+
+    no_point = merge(stalled, (;
+        termination = MOI.NUMERICAL_ERROR,
+        primal_status = MOI.UNKNOWN_RESULT_STATUS,
+        quality = "none",
+        objective = nothing,
+    ))
+    @test _run_status_label(no_point, true) == "failed"
+    @test !first(_solver_run_state(no_point, true))
+
+    mktempdir() do root
+        marker = _write_nonoptimal_marker(root, stalled)
+        @test basename(marker) == "SOLUTION_NOT_OPTIMAL.txt"
+        text = read(marker, String)
+        @test occursin("termination_status=LOCALLY_SOLVED", text)
+        @test occursin("raw_status=Unable to satisfy optimality tolerances", text)
+        @test occursin("objective_value=9.1147e13", text)
+        @test occursin("relative_gap=unavailable", text)
+        @test occursin("solver_diagnostic_BarIterCount=454", text)
+    end
     return nothing
 end
