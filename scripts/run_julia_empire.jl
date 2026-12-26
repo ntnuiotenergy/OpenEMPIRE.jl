@@ -699,6 +699,37 @@ function _run_generate_only(spec::JuliaRunSpec, manifest, run_start, progress)
     return spec.result_dir
 end
 
+# Solver endings that can still leave a usable primal point. A barrier run without
+# crossover that stalls short of its tolerances ends here: Gurobi.jl reports Gurobi's
+# SUBOPTIMAL as LOCALLY_SOLVED and its NUMERIC as NUMERICAL_ERROR. For the latter and
+# for the limits, Gurobi.jl reports a FEASIBLE_POINT only after checking the point
+# against the solver's feasibility tolerance.
+const _USABLE_NONOPTIMAL_TERMINATIONS = (
+    JuMP.MOI.LOCALLY_SOLVED,
+    JuMP.MOI.ALMOST_OPTIMAL,
+    JuMP.MOI.ALMOST_LOCALLY_SOLVED,
+    JuMP.MOI.NUMERICAL_ERROR,
+    JuMP.MOI.SLOW_PROGRESS,
+    JuMP.MOI.ITERATION_LIMIT,
+    JuMP.MOI.TIME_LIMIT,
+    JuMP.MOI.OTHER_LIMIT,
+    JuMP.MOI.MEMORY_LIMIT,
+    JuMP.MOI.INTERRUPTED,
+)
+
+# "optimal", "feasible_not_optimal" (results are written but flagged), "none" (no
+# usable point), or "not_optimized".
+function _solution_quality(termination, primal_status, has_values::Bool)
+    termination === nothing && return "not_optimized"
+    (has_values && primal_status == JuMP.MOI.FEASIBLE_POINT) || return "none"
+    termination == JuMP.MOI.OPTIMAL && return "optimal"
+    termination in _USABLE_NONOPTIMAL_TERMINATIONS && return "feasible_not_optimal"
+    return "none"
+end
+
+_solution_usable(quality::AbstractString) =
+    quality == "optimal" || quality == "feasible_not_optimal"
+
 function _extract_solver_result(objective_components::F, emp) where {F}
     termination = JuMP.termination_status(emp)
     primal_status = JuMP.primal_status(emp)
@@ -706,9 +737,15 @@ function _extract_solver_result(objective_components::F, emp) where {F}
     result_count = JuMP.result_count(emp)
     has_values = JuMP.has_values(emp)
     solved_and_feasible = JuMP.is_solved_and_feasible(emp)
+    quality = _solution_quality(termination, primal_status, has_values)
+    raw_status = try
+        JuMP.raw_status(emp)
+    catch
+        nothing
+    end
     objective = nothing
     components = nothing
-    if solved_and_feasible && has_values
+    if _solution_usable(quality)
         objective = JuMP.objective_value(emp)
         components = objective_components()
     end
@@ -734,6 +771,8 @@ function _extract_solver_result(objective_components::F, emp) where {F}
         result_count,
         has_values,
         solved_and_feasible,
+        quality,
+        raw_status,
         objective,
         objective_components = components,
         objective_bound,
@@ -754,6 +793,8 @@ function _solver_result_manifest(solution, optimized::Bool)
         "has_values" => optimized ? solution.has_values : false,
         "is_solved_and_feasible" =>
             optimized ? solution.solved_and_feasible : false,
+        "solution_quality" => optimized ? solution.quality : "not_optimized",
+        "raw_status" => optimized ? solution.raw_status : nothing,
         "objective_value" =>
             optimized ? solution.objective : "not_optimized",
         "objective_components" =>
@@ -775,8 +816,38 @@ function _solver_failure_message(solution)
 end
 
 function _solver_run_state(solution, optimized::Bool)
-    succeeded = !optimized || solution.solved_and_feasible
+    succeeded = !optimized || _solution_usable(solution.quality)
     return succeeded, succeeded ? nothing : _solver_failure_message(solution)
+end
+
+# "complete" only for an optimal solve (or no solve); a run whose results were written
+# from a non-optimal point is "complete_not_optimal", which out-of-sample aggregation
+# does not accept.
+function _run_status_label(solution, optimized::Bool)
+    succeeded, _ = _solver_run_state(solution, optimized)
+    succeeded || return "failed"
+    optimized && solution.quality == "feasible_not_optimal" && return "complete_not_optimal"
+    return "complete"
+end
+
+function _write_nonoptimal_marker(output_dir::AbstractString, solution)
+    path = joinpath(output_dir, "SOLUTION_NOT_OPTIMAL.txt")
+    lines = [
+        "The solver stopped before meeting its optimality tolerances.",
+        "These tables come from the last feasible point it returned.",
+        "termination_status=$(solution.termination)",
+        "raw_status=$(something(solution.raw_status, "unavailable"))",
+        "primal_status=$(solution.primal_status)",
+        "dual_status=$(solution.dual_status)",
+        "objective_value=$(something(solution.objective, "unavailable"))",
+        "objective_bound=$(something(solution.objective_bound, "unavailable"))",
+        "relative_gap=$(something(solution.relative_gap, "unavailable"))",
+    ]
+    for (name, value) in sort!(collect(solution.solver_diagnostics); by = first)
+        push!(lines, "solver_diagnostic_$name=$value")
+    end
+    write(path, join(lines, "\n") * "\n")
+    return path
 end
 
 function _finalize_run_manifest!(
@@ -791,7 +862,7 @@ function _finalize_run_manifest!(
 )
     succeeded, run_error = _solver_run_state(solution, optimized)
     manifest["solution"] = _solver_result_manifest(solution, optimized)
-    manifest["status"] = succeeded ? "complete" : "failed"
+    manifest["status"] = _run_status_label(solution, optimized)
     manifest["error"] = run_error
     manifest["end_time"] = string(end_time)
     manifest["timings"]["wall_seconds"] = round(wall_seconds; digits = 3)
@@ -838,6 +909,8 @@ function _solve_model!(
     end
     println("Solve seconds: $(round(solve_seconds; digits = 2))")
     println("Termination status: $(solution.termination)")
+    println("Raw solver status: $(something(solution.raw_status, "unavailable"))")
+    println("Solution quality: $(solution.quality)")
     println("Primal status: $(solution.primal_status)")
     println("Dual status: $(solution.dual_status)")
     println("Result count: $(solution.result_count)")
@@ -856,7 +929,15 @@ function _solve_model!(
         println("Gurobi $name: $value")
     end
     flush(stdout)
-    if solution.solved_and_feasible
+    if _solution_usable(solution.quality)
+        if solution.quality == "feasible_not_optimal"
+            println(
+                "WARNING: the solver did not reach its optimality tolerances " *
+                "($(solution.termination)); writing the solution tables from its " *
+                "last feasible point and flagging them as not optimal.",
+            )
+            flush(stdout)
+        end
         progress("Writing solution CSV tables")
         results_stats =
             @timed OpenEMPIRE.write_solution_tables(
@@ -877,6 +958,10 @@ function _solve_model!(
             ),
         )
         println("Solution CSVs written to: $output_dir")
+        if solution.quality == "feasible_not_optimal"
+            marker = _write_nonoptimal_marker(output_dir, solution)
+            println("Non-optimal solution marker written to: $marker")
+        end
         flush(stdout)
         progress("Solution CSV tables written to $output_dir")
         if _config_bool(spec.run_config, "write_raw_solution", false)
@@ -887,7 +972,7 @@ function _solve_model!(
             flush(stdout)
         end
     else
-        println("Solution CSVs skipped because the solved model is not feasible.")
+        println("Solution CSVs skipped because the solver returned no usable feasible point.")
         flush(stdout)
     end
     return merge(solution, (; solve_seconds))
@@ -1004,6 +1089,8 @@ function _run_model(spec::JuliaRunSpec, manifest, run_start, progress)
             result_count = 0,
             has_values = false,
             solved_and_feasible = false,
+            quality = "not_optimized",
+            raw_status = nothing,
             objective = nothing,
             objective_components = nothing,
             objective_bound = nothing,
@@ -1016,7 +1103,8 @@ function _run_model(spec::JuliaRunSpec, manifest, run_start, progress)
     objective = solution.objective
     objective_components = solution.objective_components
     run_succeeded, run_error = _solver_run_state(solution, spec.optimize)
-    if solution.solved_and_feasible
+    run_status = _run_status_label(solution, spec.optimize)
+    if _solution_usable(solution.quality)
         capacity_metadata =
             OpenEMPIRE._oos_fixed_capacity_metadata(spec.result_dir)
         manifest["investment_result"] = Dict{String, Any}(
@@ -1087,13 +1175,15 @@ function _run_model(spec::JuliaRunSpec, manifest, run_start, progress)
             "build_seconds=$build_seconds",
             "solve_seconds=$(solution.solve_seconds)",
             "termination_status=$(termination === nothing ? "not_optimized" : string(termination))",
+            "raw_status=$(something(solution.raw_status, spec.optimize ? "unavailable" : "not_optimized"))",
+            "solution_quality=$(solution.quality)",
             "primal_status=$(spec.optimize ? string(solution.primal_status) : "not_optimized")",
             "dual_status=$(spec.optimize ? string(solution.dual_status) : "not_optimized")",
             "result_count=$(solution.result_count)",
             "objective_value=$(objective === nothing ? (spec.optimize ? "unavailable" : "not_optimized") : string(objective))",
             "objective_bound=$(solution.objective_bound === nothing ? "unavailable" : string(solution.objective_bound))",
             "relative_gap=$(solution.relative_gap === nothing ? "unavailable" : string(solution.relative_gap))",
-            "run_status=$(run_succeeded ? "complete" : "failed")",
+            "run_status=$run_status",
             "error=$(something(run_error, "none"))",
             "end_time=$run_ended_at",
         ], solver_diagnostic_lines, component_lines),
@@ -1117,7 +1207,11 @@ function _run_model(spec::JuliaRunSpec, manifest, run_start, progress)
 
     println("End time: $(now())")
     flush(stdout)
-    progress(run_succeeded ? "Run complete" : "Run failed")
+    progress(
+        run_status == "complete" ? "Run complete" :
+        run_status == "complete_not_optimal" ? "Run complete (solution not optimal)" :
+        "Run failed",
+    )
 
     run_succeeded || error(run_error)
 
