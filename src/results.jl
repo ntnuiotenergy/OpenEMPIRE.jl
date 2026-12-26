@@ -1809,12 +1809,11 @@ function write_cost_diagnostic_csvs(output_dir::AbstractString, sets, par::Empir
     return output_dir
 end
 
-function _weighted_generation(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, scenario_index = nothing)
+function _weighted_generation(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp)
     gen_op = emp[:genOperational]
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 total += multiple_strat(sp, t) * probability(t) * _value_or_zero(gen_op, node, generator, t)
             end
@@ -1823,12 +1822,11 @@ function _weighted_generation(emp::JuMP.AbstractModel, par::EmpireParams, node::
     return total
 end
 
-function _weighted_storage_discharge(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp, scenario_index = nothing)
+function _weighted_storage_discharge(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp)
     stor_discharge = emp[:storDischarge]
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 total += multiple_strat(sp, t) * probability(t) * _value_or_zero(stor_discharge, node, storage, t)
             end
@@ -1837,13 +1835,12 @@ function _weighted_storage_discharge(emp::JuMP.AbstractModel, par::EmpireParams,
     return total
 end
 
-function _weighted_storage_losses(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp, scenario_index = nothing)
+function _weighted_storage_losses(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp)
     stor_charge = emp[:storCharge]
     stor_discharge = emp[:storDischarge]
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 total += multiple_strat(sp, t) * probability(t) * (
                     (1 - discharge_eff(par, storage)) * _value_or_zero(stor_discharge, node, storage, t) +
@@ -1855,12 +1852,11 @@ function _weighted_storage_losses(emp::JuMP.AbstractModel, par::EmpireParams, no
     return total
 end
 
-function _weighted_transmission_volume(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp, scenario_index = nothing)
+function _weighted_transmission_volume(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp)
     trans_op = emp[:transmissionOperational]
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 weight = multiple_strat(sp, t) * probability(t)
                 total += weight * (
@@ -1873,12 +1869,11 @@ function _weighted_transmission_volume(emp::JuMP.AbstractModel, par::EmpireParam
     return total
 end
 
-function _weighted_transmission_losses(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp, scenario_index = nothing)
+function _weighted_transmission_losses(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp)
     trans_op = emp[:transmissionOperational]
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 weight = multiple_strat(sp, t) * probability(t)
                 total += weight * (
@@ -1891,14 +1886,13 @@ function _weighted_transmission_losses(emp::JuMP.AbstractModel, par::EmpireParam
     return total
 end
 
-function _weighted_curtailment(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, scenario_index = nothing)
+function _weighted_curtailment(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp)
     gen_cap = emp[:genInstalledCap]
     gen_op = emp[:genOperational]
     installed = _value_or_zero(gen_cap, node, generator, sp)
     total = 0.0
     for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            scenario_index === nothing || sc_index == scenario_index || continue
+        for sc in opscenarios(rp)
             for t in sc
                 available = _gen_capacity_availability(par, node, generator, t) * installed
                 total += multiple_strat(sp, t) * probability(t) *
@@ -1909,93 +1903,68 @@ function _weighted_curtailment(emp::JuMP.AbstractModel, par::EmpireParams, node:
     return total
 end
 
-function _scenario_generation(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, scenario_index::Integer)
+function _scenario_generation(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, combo::ScenarioCombo)
     gen_op = emp[:genOperational]
     total = 0.0
-    for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            sc_index == scenario_index || continue
-            for t in sc
-                total += multiple_strat(sp, t) * _value_or_zero(gen_op, node, generator, t)
-            end
-        end
+    for t in combo
+        total += multiple_strat(sp, t) * _value_or_zero(gen_op, node, generator, t)
     end
     return total
 end
 
-function _scenario_storage_losses(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp, scenario_index::Integer)
+function _scenario_storage_losses(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, storage::AbstractString, sp, combo::ScenarioCombo)
     stor_charge = emp[:storCharge]
     stor_discharge = emp[:storDischarge]
     total = 0.0
-    for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            sc_index == scenario_index || continue
-            for t in sc
-                total += multiple_strat(sp, t) * (
-                    (1 - discharge_eff(par, storage)) * _value_or_zero(stor_discharge, node, storage, t) +
-                    (1 - charge_eff(par, storage)) * _value_or_zero(stor_charge, node, storage, t)
-                )
-            end
-        end
+    for t in combo
+        total += multiple_strat(sp, t) * (
+            (1 - discharge_eff(par, storage)) * _value_or_zero(stor_discharge, node, storage, t) +
+            (1 - charge_eff(par, storage)) * _value_or_zero(stor_charge, node, storage, t)
+        )
     end
     return total
 end
 
-function _scenario_transmission_losses(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp, scenario_index::Integer)
+function _scenario_transmission_losses(emp::JuMP.AbstractModel, par::EmpireParams, from::AbstractString, to::AbstractString, sp, combo::ScenarioCombo)
     trans_op = emp[:transmissionOperational]
     total = 0.0
-    for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            sc_index == scenario_index || continue
-            for t in sc
-                total += multiple_strat(sp, t) * (
-                    (1 - line_eff(par, from, to)) * _value_or_zero(trans_op, from, to, t) +
-                    (1 - line_eff(par, to, from)) * _value_or_zero(trans_op, to, from, t)
-                )
-            end
-        end
+    for t in combo
+        total += multiple_strat(sp, t) * (
+            (1 - line_eff(par, from, to)) * _value_or_zero(trans_op, from, to, t) +
+            (1 - line_eff(par, to, from)) * _value_or_zero(trans_op, to, from, t)
+        )
     end
     return total
 end
 
-function _scenario_curtailment(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, scenario_index::Integer)
+function _scenario_curtailment(emp::JuMP.AbstractModel, par::EmpireParams, node::AbstractString, generator::AbstractString, sp, combo::ScenarioCombo)
     gen_cap = emp[:genInstalledCap]
     gen_op = emp[:genOperational]
     installed = _value_or_zero(gen_cap, node, generator, sp)
     total = 0.0
-    for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            sc_index == scenario_index || continue
-            for t in sc
-                available = _gen_capacity_availability(par, node, generator, t) * installed
-                total += multiple_strat(sp, t) *
-                    (available - _value_or_zero(gen_op, node, generator, t))
-            end
-        end
+    for t in combo
+        available = _gen_capacity_availability(par, node, generator, t) * installed
+        total += multiple_strat(sp, t) *
+            (available - _value_or_zero(gen_op, node, generator, t))
     end
     return total
 end
 
-function _annual_emissions(emp::JuMP.AbstractModel, sets, par::EmpireParams, sp, scenario_index::Integer)
+function _annual_emissions(emp::JuMP.AbstractModel, sets, par::EmpireParams, sp, combo::ScenarioCombo)
     gen_op = emp[:genOperational]
     total = 0.0
-    for rp in repr_periods(sp)
-        for (sc_index, sc) in enumerate(opscenarios(rp))
-            sc_index == scenario_index || continue
-            for t in sc, (n, g) in node_generators(sets)
-                total += multiple_strat(sp, t) *
-                    _value_or_zero(gen_op, n, g, t) *
-                    co2_content(par, g) *
-                    (3.6 / _gen_efficiency(par, g, sp))
-            end
-        end
+    for t in combo, (n, g) in node_generators(sets)
+        total += multiple_strat(sp, t) *
+            _value_or_zero(gen_op, n, g, t) *
+            co2_content(par, g) *
+            (3.6 / _gen_efficiency(par, g, sp))
     end
     return total
 end
 
-function _annual_generation(emp::JuMP.AbstractModel, sets, par::EmpireParams, sp, scenario_index::Integer)
+function _annual_generation(emp::JuMP.AbstractModel, sets, par::EmpireParams, sp, combo::ScenarioCombo)
     return sum(
-        _scenario_generation(emp, par, n, g, sp, scenario_index)
+        _scenario_generation(emp, par, n, g, sp, combo)
         for (n, g) in node_generators(sets);
         init = 0.0,
     )
@@ -2331,34 +2300,30 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
     ]
     return _write_csv_table(joinpath(output_dir, "results_output_EuropeSummary.csv"), header) do io
         for (period_index, sp) in _strategic_indices(periods)
-            scenario_count = length(opscenarios(first(repr_periods(sp))))
-            for scenario_index in 1:scenario_count
-                emissions = _annual_emissions(emp, sets, par, sp, scenario_index)
-                generation = _annual_generation(emp, sets, par, sp, scenario_index)
+            for combo in scenario_combos(sp)
+                emissions = _annual_emissions(emp, sets, par, sp, combo)
+                generation = _annual_generation(emp, sets, par, sp, combo)
                 avg_co2 = generation == 0 ? 0.0 : emissions / generation
                 prices = Float64[]
-                for rp in repr_periods(sp)
-                    sc = collect(opscenarios(rp))[scenario_index]
-                    for t in sc, n in nodes(sets)
-                        push!(prices, _flow_balance_price(emp, n, sp, t, discounter))
-                    end
+                for t in combo, n in nodes(sets)
+                    push!(prices, _flow_balance_price(emp, n, sp, t, discounter))
                 end
                 valid_prices = filter(!isnan, prices)
                 avg_price = isempty(valid_prices) ? NaN : sum(valid_prices) / length(valid_prices)
                 first_time = first(first(opscenarios(first(repr_periods(sp)))))
-                co2_price_value = _emission_price(emp, par, sp, scenario_index, first_time, discounter)
+                co2_price_value = _emission_price(emp, par, sp, combo.index, first_time, discounter)
                 _write_csv_row(io, [
                     _period_label(labels, period_index),
-                    _scenario_label(scenario_index),
+                    _scenario_label(combo.index),
                     emissions,
                     co2_price_value,
                     co2_cap(par, sp) === nothing ? 0.0 : co2_cap(par, sp) * 1e6,
                     generation / 1000,
                     avg_co2,
                     avg_price,
-                    sum(_scenario_curtailment(emp, par, n, g, sp, scenario_index) for (n, g) in node_generators(sets) if _is_res_generator(sets, g); init = 0.0) / 1000,
-                    sum(_scenario_storage_losses(emp, par, n, s, sp, scenario_index) for (n, s) in node_storages(sets); init = 0.0) / 1000,
-                    sum(_scenario_transmission_losses(emp, par, m, n, sp, scenario_index) for (m, n) in bidir_arcs(sets); init = 0.0) / 1000,
+                    sum(_scenario_curtailment(emp, par, n, g, sp, combo) for (n, g) in node_generators(sets) if _is_res_generator(sets, g); init = 0.0) / 1000,
+                    sum(_scenario_storage_losses(emp, par, n, s, sp, combo) for (n, s) in node_storages(sets); init = 0.0) / 1000,
+                    sum(_scenario_transmission_losses(emp, par, m, n, sp, combo) for (m, n) in bidir_arcs(sets); init = 0.0) / 1000,
                 ])
             end
         end

@@ -9,6 +9,8 @@ OpenEMPIRE.read_data
 OpenEMPIRE.create_timestruct
 OpenEMPIRE.generate_scenarios
 OpenEMPIRE.create_model
+OpenEMPIRE.ScenarioCombo
+OpenEMPIRE.scenario_combos
 ```
 
 ## Out-of-sample workflows

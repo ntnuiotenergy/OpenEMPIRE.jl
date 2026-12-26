@@ -24,6 +24,32 @@ function test_timestruct()
     end
 end
 
+function test_scenario_combos()
+    # 2 regular seasons of 3 hours, 1 peak period of 2 hours, 3 scenarios.
+    periods = OpenEMPIRE.create_timestruct(2, 5, 2, 3, 1, 2, 3)
+    for sp in strat_periods(periods)
+        representatives = collect(repr_periods(sp))
+        combos = OpenEMPIRE.scenario_combos(sp)
+
+        @test length(combos) == 3
+        @test [combo.index for combo in combos] == 1:3
+        for combo in combos
+            # Combo i holds scenario i of every representative period, in order.
+            @test combo.scenarios ==
+                  [collect(opscenarios(rp))[combo.index] for rp in representatives]
+            @test collect(combo) ==
+                  [t for rp in representatives
+                   for t in collect(opscenarios(rp))[combo.index]]
+            @test length(collect(combo)) == 2 * 3 + 2
+        end
+        # Together the combos cover every operational period exactly once.
+        combined = vcat((collect(combo) for combo in combos)...)
+        expected = [t for rp in representatives for sc in opscenarios(rp) for t in sc]
+        @test length(combined) == length(expected)
+        @test Set(combined) == Set(expected)
+    end
+end
+
 function test_chronological_timestruct()
     periods = OpenEMPIRE.create_timestruct(
         1,
