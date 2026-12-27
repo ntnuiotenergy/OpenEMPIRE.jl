@@ -46,6 +46,7 @@ end
     test_native_timestruct_operational_weights()
     test_write_solution_csv_tables()
     test_europe_summary_uses_per_scenario_totals()
+    test_europe_summary_load_weighted_price()
 end
 
 @testset "Natural gas" begin

@@ -648,6 +648,69 @@ function test_europe_summary_uses_per_scenario_totals()
 end
 
 """
+The Europe summary's load-weighted price weights each node-hour by its load.
+
+`AvgELPrice_EuroPerMWh` stays a plain mean over nodes and hours, as in InternalEMPIRE.
+`LoadWeightedELPrice_EuroPerMWh` must match the load-weighted mean of the prices and
+loads in `results_output_Operational.csv`, so a node without load cannot dominate it.
+"""
+function test_europe_summary_load_weighted_price()
+    sets = OpenEMPIRE.EmpireSets(
+        Generator = ["Solar"],
+        Storage = String[],
+        Technology = ["Solar"],
+        Node = ["A", "B"],
+        DirectionalLink = Tuple{String, String}[],
+        TransmissionType = String[],
+        TransmissionTypeOfDirectionalLink = Tuple{String, String, String}[],
+        GeneratorsOfTechnology = [("Solar", "Solar")],
+        GeneratorsOfNode = [("A", "Solar"), ("B", "Solar")],
+        StoragesOfNode = Tuple{String, String}[],
+    )
+    periods = OpenEMPIRE.create_timestruct(1, 5, 1, 2, 0, 0, 1)
+    params = OpenEMPIRE.EmpireParams(
+        WACC = 0.05,
+        discountRate = 0.05,
+        seasonNames = ["winter"],
+        regularSeasonCount = 1,
+        genInvCost = Dict("Solar" => StrategicProfile([10.0])),
+        genMargCost = Dict("Solar" => StrategicProfile([2.0])),
+        genEfficiency = Dict("Solar" => StrategicProfile([1.0])),
+        genCO2Content = Dict("Solar" => 0.0),
+        genCapAvailType = Dict("Solar" => 1.0),
+        sload = Dict("A" => FixedProfile(10.0), "B" => FixedProfile(30.0)),
+    )
+
+    emp = JuMP.Model(HiGHS.Optimizer)
+    JuMP.set_silent(emp)
+    OpenEMPIRE.create_variables(emp, sets, periods)
+    gen = emp[:genOperational]
+    T = collect(periods)
+    @constraint(emp, flow_balance[n in ["A", "B"], t in T], gen[n, "Solar", t] >= OpenEMPIRE.sload(params, n, t))
+    # Different marginal costs give the two nodes different prices.
+    cost = Dict("A" => 2.0, "B" => 5.0)
+    @objective(emp, Min, sum(cost[n] * gen[n, "Solar", t] for n in ["A", "B"], t in T))
+    optimize!(emp)
+    @test JuMP.is_solved_and_feasible(emp)
+
+    mktempdir() do result_dir
+        output_dir = OpenEMPIRE.write_solution_tables(result_dir, emp, sets, params, periods)
+        operational = collect(CSV.File(joinpath(output_dir, "results_output_Operational.csv")))
+        load = [-row.Load_MW for row in operational]
+        price = [row.Price_EURperMWh for row in operational]
+        @test length(unique(round.(price; digits = 6))) == 2
+        expected_weighted = sum(load .* price) / sum(load)
+        expected_plain = sum(price) / length(price)
+
+        summary_text = first(split(read(joinpath(output_dir, "results_output_EuropeSummary.csv"), String), r"\r?\n\r?\n"))
+        summary = only(collect(CSV.File(IOBuffer(summary_text))))
+        @test summary.LoadWeightedELPrice_EuroPerMWh ≈ expected_weighted
+        @test summary.AvgELPrice_EuroPerMWh ≈ expected_plain
+        @test !isapprox(expected_weighted, expected_plain)
+    end
+end
+
+"""
 The CCS fixed transport-and-storage cost is data-driven, and its default is the
 historical hardcoded constant.
 
