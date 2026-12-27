@@ -2328,6 +2328,11 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
         "TotAnnualCurtailedRES_GWh",
         "TotAnnualLossesChargeDischarge_GWh",
         "AnnualLossesTransmission_GWh",
+        # AvgELPrice_EuroPerMWh above is a plain mean over nodes and hours, as in
+        # InternalEMPIRE. A node without load (an offshore hub with nothing connected)
+        # can price at the load-shedding cost and dominate it, so this column weights
+        # each node-hour by its load and the hour's annual weight instead.
+        "LoadWeightedELPrice_EuroPerMWh",
     ]
     return _write_csv_table(joinpath(output_dir, "results_output_EuropeSummary.csv"), header) do io
         for (period_index, sp) in _strategic_indices(periods)
@@ -2337,14 +2342,23 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
                 generation = _annual_generation(emp, sets, par, sp, scenario_index)
                 avg_co2 = generation == 0 ? 0.0 : emissions / generation
                 prices = Float64[]
+                weighted_price_sum = 0.0
+                weight_sum = 0.0
                 for rp in repr_periods(sp)
                     sc = collect(opscenarios(rp))[scenario_index]
                     for t in sc, n in nodes(sets)
-                        push!(prices, _flow_balance_price(emp, n, sp, t, discounter))
+                        price = _flow_balance_price(emp, n, sp, t, discounter)
+                        push!(prices, price)
+                        weight = multiple_strat(sp, t) * sload(par, n, t)
+                        if !isnan(price) && weight > 0
+                            weighted_price_sum += weight * price
+                            weight_sum += weight
+                        end
                     end
                 end
                 valid_prices = filter(!isnan, prices)
                 avg_price = isempty(valid_prices) ? NaN : sum(valid_prices) / length(valid_prices)
+                load_weighted_price = weight_sum == 0 ? NaN : weighted_price_sum / weight_sum
                 first_time = first(first(opscenarios(first(repr_periods(sp)))))
                 co2_price_value = _emission_price(emp, par, sp, scenario_index, first_time, discounter)
                 _write_csv_row(io, [
@@ -2359,6 +2373,7 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
                     sum(_scenario_curtailment(emp, par, n, g, sp, scenario_index) for (n, g) in node_generators(sets) if _is_res_generator(sets, g); init = 0.0) / 1000,
                     sum(_scenario_storage_losses(emp, par, n, s, sp, scenario_index) for (n, s) in node_storages(sets); init = 0.0) / 1000,
                     sum(_scenario_transmission_losses(emp, par, m, n, sp, scenario_index) for (m, n) in bidir_arcs(sets); init = 0.0) / 1000,
+                    load_weighted_price,
                 ])
             end
         end
