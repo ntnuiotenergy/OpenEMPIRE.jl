@@ -1,5 +1,7 @@
 # OpenEMPIRE.jl
 
+[![CI](https://github.com/ntnuiotenergy/OpenEMPIRE.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/ntnuiotenergy/OpenEMPIRE.jl/actions/workflows/ci.yml)
+
 [Julia documentation](https://openempirejl.readthedocs.io/en/latest/)
 
 The [Julia documentation](docs/src/index.md) contains the user guide, input
