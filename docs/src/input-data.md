@@ -74,6 +74,43 @@ defaults, is in
 [config/README.md](https://github.com/ntnuiotenergy/OpenEMPIRE.jl/blob/main/config/README.md).
 Keep the dataset path and configuration consistent when comparing runs.
 
+## Existing hydrogen production capacity (optional)
+
+Electrolysers and reformers can start with capacity that was already built. Two
+optional files in the `Hydrogen/` folder give it per strategic period, in the
+same way as `Generator/genInitCap.csv` does for power plants:
+
+| File | Columns | Unit |
+|---|---|---|
+| `ElectrolyzerInitialCapacity.csv` | `Node,Period,electrolyzerInitialCapacity_in_MW` | MW of electricity input |
+| `ReformerInitialCapacity.csv` | `Node,Plant_type,Period,reformerInitialCapacity_in_MW_H2` | MW of hydrogen output |
+
+`Node` must be a hydrogen production node (electrolysers) or a reformer location
+(reformers), `Plant_type` a reformer plant, and `Period` a strategic-period
+number. A row that is not listed means no existing capacity in that period, and
+declining existing capacity is written as lower values in later periods. Both
+files are optional; leaving them out, or giving zero, reproduces the model
+without existing capacity exactly. `scripts/convert_hydrogen_inputs.py` writes
+both files from the `InitialCapacity` sheet of InternalEMPIRE's `Hydrogen.xlsx`
+when it has one, and as zeros otherwise. `data/full_model_int` has zero capacity
+for every node, plant and period, because its source workbook has no such sheet.
+
+For electrolysers, with `Built` the capacity invested in each strategic period:
+
+```text
+electrolyzerCapInstalled[n, sp] = Σ_{spp active at sp} electrolyzerCapBuilt[n, spp]
+                                  + electrolyzerInitialCapacity[n, sp]
+```
+
+and the same for each reformer plant `p` with `reformerCapBuilt[n, p, spp]` and
+`reformerInitialCapacity[n, p, sp]`. A built investment stays active for the
+technology lifetime, as before. Existing capacity carries no investment cost
+and no fixed O&M cost, as for power plants and industry plants; the variable
+costs of producing hydrogen with it are charged as usual. The result files
+`hydrogenElectrolyzerCapacity.csv` and `hydrogenReformerCapacity.csv` report the
+newly built capacity (`Built_*`) and the total including existing capacity
+(`Installed_*`).
+
 ## Scenario input files
 
 Raw time-dependent inputs live under `ScenarioData/`. Scenario generation derives the files consumed by the model:

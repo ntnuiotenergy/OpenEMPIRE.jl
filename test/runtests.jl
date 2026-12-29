@@ -46,6 +46,7 @@ end
     test_native_timestruct_operational_weights()
     test_write_solution_csv_tables()
     test_europe_summary_uses_per_scenario_totals()
+    test_europe_summary_load_weighted_price()
 end
 
 @testset "Natural gas" begin
@@ -69,11 +70,15 @@ end
     test_hydrogen_full_model_smoke()
     test_hydrogen_storage_rate_inputs()
     test_hydrogen_storage_rate_model()
+    test_hydrogen_initial_capacity_inputs()
+    test_hydrogen_initial_capacity_model()
+    test_hydrogen_without_import_terminals()
 end
 
 @testset "Industry foundation" begin
     test_industry_loading_gates_and_active_pathways()
     test_industry_validation_and_units()
+    test_industry_cement_co2_tables()
     test_industry_dataset_validator_negative_controls()
     test_industry_gas_only_model()
     test_industry_model_results_and_oos()
@@ -168,6 +173,7 @@ end
     test_annuity_factor()
     test_present_value()
     test_hydrogen_investment_cost_zero_rate()
+    test_generator_fixed_om_on_installed_capacity()
 end
 
 @testset "Validate" begin

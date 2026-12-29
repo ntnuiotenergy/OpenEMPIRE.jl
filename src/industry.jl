@@ -74,6 +74,8 @@ function validate_industry(par::EmpireParams, sets::EmpireSets, periods = nothin
         ("cementFixedOMCost", params.cementFixedOMCost),
         ("cementFuelConsumption", params.cementFuelConsumption),
         ("cementCO2CaptureRate", params.cementCO2CaptureRate),
+        ("cementCO2Emissions", params.cementCO2Emissions),
+        ("cementCO2Captured", params.cementCO2Captured),
         ("cementElectricityConsumption", params.cementElectricityConsumption),
         ("cementYearlyProduction", params.cementYearlyProduction),
         ("ammoniaLifetime", params.ammoniaLifetime),
@@ -127,6 +129,12 @@ function validate_industry(par::EmpireParams, sets::EmpireSets, periods = nothin
         ("ammoniaElectricityConsumption", ammonia_plants, params.ammoniaElectricityConsumption),
     )
         _industry_missing!(issues, name, expected, values)
+    end
+    # The per-plant cement factors are optional, but come as a pair and, when given,
+    # cover every cement plant: a missing plant would otherwise emit nothing.
+    if !isempty(params.cementCO2Emissions) || !isempty(params.cementCO2Captured)
+        _industry_missing!(issues, "cementCO2Emissions", cement_plants, params.cementCO2Emissions)
+        _industry_missing!(issues, "cementCO2Captured", cement_plants, params.cementCO2Captured)
     end
     periods === nothing && return issues
     period_count = length(strat_periods(periods))
@@ -384,7 +392,17 @@ function industry_hydrogen_demand(emp, sets, par, node, operational_period)
     return demand
 end
 
+# CO2 emitted (or, with `captured`, captured) per ton of cement.
+#
+# With the per-plant tables (InternalEMPIRE 68692a8 and 3150076) the factors are read
+# as given: they include process emissions, so H2 plants emit too, and they do not
+# depend on the period. Without them, the earlier rule applies: gas combustion
+# scaled by 2.5 for process emissions, on gas plants only.
 function _industry_cement_emission_factor(par, plant, period; captured::Bool = false)
+    params = par.Industry
+    if !isempty(params.cementCO2Emissions)
+        return captured ? params.cementCO2Captured[plant] : params.cementCO2Emissions[plant]
+    end
     occursin("ng", lowercase(plant)) || return 0.0
     rate = par.Industry.cementCO2CaptureRate[plant]
     share = captured ? rate : 1 - rate

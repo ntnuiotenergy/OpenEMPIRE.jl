@@ -220,8 +220,28 @@ function check_julia_project() {
 	fi
 }
 
+# Pkg unpacks downloads with the 7z bundled in Julia's libexec. On Solstorm
+# (CentOS 7) the system /lib64/libstdc++.so.6 is too old for that 7z
+# (CXXABI_1.3.8 not found), so instantiation fails on a fresh environment.
+# Put Julia's own bundled libstdc++ (in lib/julia) first on LD_LIBRARY_PATH,
+# for this call only, so the model run itself keeps the module environment.
+function julia_bundled_lib_dir() {
+	local julia_bin
+	julia_bin=$(command -v "$JULIA_CMD" 2>/dev/null) || return 1
+	julia_bin=$(readlink -f "$julia_bin" 2>/dev/null || echo "$julia_bin")
+	local lib_dir
+	lib_dir="$(dirname "$julia_bin")/../lib/julia"
+	[[ -d "$lib_dir" ]] && (cd "$lib_dir" && pwd)
+}
+
 function instantiate_julia_project() {
-	$JULIA_CMD --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+	local lib_dir
+	if lib_dir=$(julia_bundled_lib_dir); then
+		LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+			$JULIA_CMD --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+	else
+		$JULIA_CMD --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+	fi
 }
 
 echo "Checking Julia project dependencies..."

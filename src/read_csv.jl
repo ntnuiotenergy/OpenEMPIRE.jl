@@ -138,15 +138,20 @@ function read_data(
     return read_data_xlsx(dataset_path(dataset))
 end
 
+# `allow_empty` accepts a file with the expected header and no data rows. Only tables
+# that describe an optional, possibly empty set use it (the hydrogen import terminals);
+# everywhere else an empty file still means a truncated input and stops the read.
 function _validated_sector_rows(
     path::AbstractString,
     expected_headers::Tuple,
-    sector::AbstractString,
+    sector::AbstractString;
+    allow_empty::Bool = false,
 )
     try
-        rows = collect(CSV.File(path; normalizenames = false, strict = true))
-        isempty(rows) && throw(ArgumentError("$sector CSV is empty: $path"))
-        headers = Tuple(String.(propertynames(first(rows))))
+        file = CSV.File(path; normalizenames = false, strict = true)
+        rows = collect(file)
+        isempty(rows) && !allow_empty && throw(ArgumentError("$sector CSV is empty: $path"))
+        headers = Tuple(String.(propertynames(file)))
         headers == expected_headers || throw(ArgumentError(
             "$sector CSV $path has headers $(collect(headers)); expected " *
             "$(collect(expected_headers))",
@@ -218,8 +223,8 @@ function _insert_unique_sector!(values, key, value, path, row, sector)
     return values
 end
 
-function _read_sector_vector(path, header, sector)
-    rows = _validated_sector_rows(path, (String(header),), sector)
+function _read_sector_vector(path, header, sector; allow_empty::Bool = false)
+    rows = _validated_sector_rows(path, (String(header),), sector; allow_empty)
     values = String[
         _sector_string(path, index + 1, header, row[1], sector)
         for (index, row) in enumerate(rows)
@@ -243,8 +248,11 @@ function _read_hydrogen_sets_csv(dir, generators, links, gas_sets)
         "generator-name rule; file=$(sort(hydrogen_generators)), derived=$derived_generators",
     ))
     terminal_pairs_path = _required_csv(dir, component, "H2TerminalsOfNode.csv")
+    # A dataset may have no hydrogen import terminals (InternalEMPIRE with
+    # H2_IMPORT off): the terminal tables then hold only their headers.
     terminal_pair_rows = _validated_sector_rows(
-        terminal_pairs_path, ("H2TerminalNodes", "H2Terminals"), component,
+        terminal_pairs_path, ("H2TerminalNodes", "H2Terminals"), component;
+        allow_empty = true,
     )
     terminal_pairs = Tuple{String, String}[]
     for (index, row) in enumerate(terminal_pair_rows)
@@ -284,10 +292,12 @@ function _read_hydrogen_sets_csv(dir, generators, links, gas_sets)
         ),
         StoragesOfNode = collect(keys(storage_capacity)),
         TerminalNode = _read_sector_vector(
-            _required_csv(dir, component, "H2TerminalNodes.csv"), "H2TerminalNodes", component,
+            _required_csv(dir, component, "H2TerminalNodes.csv"), "H2TerminalNodes", component;
+            allow_empty = true,
         ),
         Terminal = _read_sector_vector(
-            _required_csv(dir, component, "H2Terminals.csv"), "H2Terminals", component,
+            _required_csv(dir, component, "H2Terminals.csv"), "H2Terminals", component;
+            allow_empty = true,
         ),
         TerminalsOfNode = terminal_pairs,
         CO2SequestrationNode = _read_sector_vector(
@@ -997,8 +1007,32 @@ function _read_sector_pair_values(path, headers, sector)
     return values
 end
 
-function _read_sector_string_values(path, headers, sector; positive::Bool = false)
+# Optional existing-capacity tables follow the Power genInitCap layout:
+# Node, technology (if any), Period, capacity in MW. Rows not listed mean zero.
+function _read_hydrogen_initial_capacity(path, headers, sector; plant_column::Bool)
     rows = _validated_sector_rows(path, headers, sector)
+    values = plant_column ? Dict{HydrogenNodePlantPeriod, Float64}() : Dict{HydrogenNodePeriod, Float64}()
+    for (index, row) in enumerate(rows)
+        row_number = index + 1
+        node = _sector_string(path, row_number, headers[1], row[1], sector)
+        if plant_column
+            plant = _sector_string(path, row_number, headers[2], row[2], sector)
+            period = _sector_period(path, row_number, headers[3], row[3], sector)
+            value = _sector_nonnegative(path, row_number, headers[4], row[4], sector)
+            _insert_unique_sector!(values, (node, plant, period), value, path, row_number, sector)
+        else
+            period = _sector_period(path, row_number, headers[2], row[2], sector)
+            value = _sector_nonnegative(path, row_number, headers[3], row[3], sector)
+            _insert_unique_sector!(values, (node, period), value, path, row_number, sector)
+        end
+    end
+    return values
+end
+
+function _read_sector_string_values(
+    path, headers, sector; positive::Bool = false, allow_empty::Bool = false,
+)
+    rows = _validated_sector_rows(path, headers, sector; allow_empty)
     values = Dict{String, Float64}()
     for (index, row) in enumerate(rows)
         row_number = index + 1
@@ -1013,8 +1047,10 @@ function _read_sector_string_values(path, headers, sector; positive::Bool = fals
     return values
 end
 
+# Empty when the dataset has no terminals; the parameter coverage check still
+# requires a row for every terminal, node and period that does exist.
 function _read_hydrogen_terminal_period_values(path, headers, sector; multiplier = 1.0)
-    rows = _validated_sector_rows(path, headers, sector)
+    rows = _validated_sector_rows(path, headers, sector; allow_empty = true)
     values = Dict{HydrogenNodeTerminalPeriod, Float64}()
     for (index, row) in enumerate(rows)
         row_number = index + 1
@@ -1176,7 +1212,7 @@ function _read_hydrogen_params_csv(dir::AbstractString)
         ),
         terminalLifetime = _read_sector_string_values(
             h2path("H2TerminalLifetime.csv"), ("H2Terminals", "importLifetime"), component;
-            positive = true,
+            positive = true, allow_empty = true,
         ),
         electricityTransportDemand = _read_sector_node_period_values(
             _required_csv(dir, "Transport", "ElectricityDemand.csv"),
@@ -1242,6 +1278,22 @@ function _read_hydrogen_params_csv(dir::AbstractString)
             hydrogen.reformerLifetime, plant, value, lifetime_path, row_number, component,
         )
     end
+    electrolyzer_initial_path = _optional_csv(dir, component, "ElectrolyzerInitialCapacity.csv")
+    if electrolyzer_initial_path !== nothing
+        hydrogen.electrolyzerInitialCapacity = _read_hydrogen_initial_capacity(
+            electrolyzer_initial_path,
+            ("Node", "Period", "electrolyzerInitialCapacity_in_MW"), component;
+            plant_column = false,
+        )
+    end
+    reformer_initial_path = _optional_csv(dir, component, "ReformerInitialCapacity.csv")
+    if reformer_initial_path !== nothing
+        hydrogen.reformerInitialCapacity = _read_hydrogen_initial_capacity(
+            reformer_initial_path,
+            ("Node", "Plant_type", "Period", "reformerInitialCapacity_in_MW_H2"), component;
+            plant_column = true,
+        )
+    end
     return hydrogen
 end
 
@@ -1271,6 +1323,16 @@ function _read_industry_params_csv(dir::AbstractString)
     component = "Industry"
     path(filename) = _required_csv(dir, component, filename)
     constants = _read_industry_constants(path("Constants.csv"))
+    cement_emissions_path = _optional_csv(dir, component, "CementCO2Emissions.csv")
+    cement_captured_path = _optional_csv(dir, component, "CementCO2Captured.csv")
+    (cement_emissions_path === nothing) == (cement_captured_path === nothing) ||
+        throw(ArgumentError(
+            "Industry: CementCO2Emissions.csv and CementCO2Captured.csv must be given " *
+            "together in $(joinpath(dir, component)); found only " *
+            something(cement_emissions_path, cement_captured_path),
+        ))
+    cement_factor(path, header) = path === nothing ? Dict{String, Float64}() :
+        _read_sector_string_values(path, ("CementPlant", header), component)
     return IndustryParams(
         steelLifetime = _read_sector_string_values(
             path("SteelPlantLifetime.csv"), ("PlantType", "Lifetime"), component;
@@ -1354,6 +1416,12 @@ function _read_industry_params_csv(dir::AbstractString)
         ),
         cementCO2CaptureRate = _read_sector_string_values(
             path("CementCO2CaptureRate.csv"), ("CementPlant", "CaptureRate"), component,
+        ),
+        cementCO2Emissions = cement_factor(
+            cement_emissions_path, "CO2Emissions_(ton_CO2/ton_cement)",
+        ),
+        cementCO2Captured = cement_factor(
+            cement_captured_path, "CO2Captured_(ton_CO2/ton_cement)",
         ),
         cementElectricityConsumption = _read_sector_plant_period_values(
             path("CementElConsumption.csv"),

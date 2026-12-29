@@ -33,6 +33,7 @@ const HydrogenPlantPeriod = Tuple{String, Int}
 const HydrogenNodeStorage = Tuple{String, String}
 const HydrogenNodeTerminalPeriod = Tuple{String, String, Int}
 const HydrogenNodePeriod = Tuple{String, Int}
+const HydrogenNodePlantPeriod = Tuple{String, String, Int}
 
 const IndustryPlantPeriod = Tuple{String, Int}
 const IndustryNodePlant = Tuple{String, String}
@@ -63,6 +64,11 @@ Base.@kwdef mutable struct IndustryParams
     cementInvestmentCost::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementFuelConsumption::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementCO2CaptureRate::Dict{String, Float64} = Dict{String, Float64}()
+    # Optional per-plant CO2 emitted and captured (ton CO2/ton cement), as InternalEMPIRE
+    # reads them since 3150076. Empty means the dataset has no such tables, and the
+    # earlier fuel-based rule applies; see `_industry_cement_emission_factor`.
+    cementCO2Emissions::Dict{String, Float64} = Dict{String, Float64}()
+    cementCO2Captured::Dict{String, Float64} = Dict{String, Float64}()
     cementElectricityConsumption::Dict{IndustryPlantPeriod, Float64} = Dict{IndustryPlantPeriod, Float64}()
     cementYearlyProduction::Dict{String, Float64} = Dict{String, Float64}()
     ammoniaLifetime::Dict{String, Float64} = Dict{String, Float64}()
@@ -91,6 +97,10 @@ Base.@kwdef mutable struct HydrogenParams
     electrolyzerFixedOMCost::Dict{Int, Float64} = Dict{Int, Float64}()
     electrolyzerPowerUse::Dict{Int, Float64} = Dict{Int, Float64}()
     electrolyzerLifetime::Float64 = 0.0
+    # Optional existing capacity, by strategic period (MW electricity in / MW H2 out).
+    # Empty means no existing capacity. It carries no investment or fixed O&M cost.
+    electrolyzerInitialCapacity::Dict{HydrogenNodePeriod, Float64} = Dict{HydrogenNodePeriod, Float64}()
+    reformerInitialCapacity::Dict{HydrogenNodePlantPeriod, Float64} = Dict{HydrogenNodePlantPeriod, Float64}()
     reformerCapitalCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
     reformerFixedOMCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
     reformerVariableOMCost::Dict{HydrogenPlantPeriod, Float64} = Dict{HydrogenPlantPeriod, Float64}()
@@ -444,6 +454,8 @@ line_eff(par, m, n) =
 
 # Cost properties
 gen_invest_cost(par, g, sp) = haskey(par.genInvCost, g) ? par.genInvCost[g][sp] : DEFAULT_GEN_INVEST_COST
+# Fixed O&M in €/kW/year; InternalEMPIRE's genFixedOMCost defaults to 0.
+gen_fixed_om_cost(par, g, sp) = haskey(par.genFixedOMCost, g) ? par.genFixedOMCost[g][sp] : 0.0
 stor_en_invest_cost(par, s, sp) = haskey(par.storENInvCost, s) ? par.storENInvCost[s][sp] : DEFAULT_STOR_EN_INVEST_COST
 stor_pw_invest_cost(par, s, sp) = haskey(par.storPWInvCost, s) ? par.storPWInvCost[s][sp] : DEFAULT_STOR_PW_INVEST_COST
 function trans_invest_cost(par, m, n, sp)
@@ -779,6 +791,8 @@ function _check_hydrogen_params!(
         ("electrolyzerCapitalCost", hydrogen.electrolyzerCapitalCost),
         ("electrolyzerFixedOMCost", hydrogen.electrolyzerFixedOMCost),
         ("electrolyzerPowerUse", hydrogen.electrolyzerPowerUse),
+        ("electrolyzerInitialCapacity", hydrogen.electrolyzerInitialCapacity),
+        ("reformerInitialCapacity", hydrogen.reformerInitialCapacity),
         ("reformerCapitalCost", hydrogen.reformerCapitalCost),
         ("reformerFixedOMCost", hydrogen.reformerFixedOMCost),
         ("reformerVariableOMCost", hydrogen.reformerVariableOMCost),
@@ -841,6 +855,14 @@ function _check_hydrogen_params!(
     terminal_set = Set(hsets.Terminal)
     co2_nodes = Set(hsets.CO2SequestrationNode)
     generator_set = Set(generators(sets))
+    reformer_locations = Set(hsets.ReformerLocation)
+    for key in keys(hydrogen.electrolyzerInitialCapacity)
+        key[1] in production_nodes || push!(errs, "Hydrogen.electrolyzerInitialCapacity has unknown production node: $key")
+    end
+    for key in keys(hydrogen.reformerInitialCapacity)
+        key[1] in reformer_locations || push!(errs, "Hydrogen.reformerInitialCapacity has unknown reformer location: $key")
+        key[2] in reformer_plants || push!(errs, "Hydrogen.reformerInitialCapacity has unknown reformer plant: $key")
+    end
     for (key, _) in hydrogen.storageMaxCapacity
         key[1] in production_nodes || push!(errs, "Hydrogen.storageMaxCapacity has unknown node: $key")
         key[2] in storage_set || push!(errs, "Hydrogen.storageMaxCapacity has unknown storage: $key")

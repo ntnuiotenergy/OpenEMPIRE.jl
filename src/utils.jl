@@ -70,11 +70,12 @@ function preprocess_invest_cost(params::EmpireParams, sets, periods)
         if haskey(params.genCapitalCost, g) && haskey(params.genLifetime, g)
             cap_cost = params.genCapitalCost[g] # in €/kW
             life = gen_lifetime(params, g)
-            om_cost = get(params.genFixedOMCost, g, 0.0) # in €/kW/year
             inv_cost = Float64[]
             for sp in SP
-                # Cost for each year of its lifetime using annuity factor
-                cost_per_year = cap_cost[sp] / annuity_factor(wacc, life) + om_cost[sp]
+                # Cost for each year of its lifetime using annuity factor. Fixed O&M is
+                # not part of it: it is charged on installed capacity in the objective
+                # (`generator_fixed_om`), as in InternalEMPIRE since 5165d3d.
+                cost_per_year = cap_cost[sp] / annuity_factor(wacc, life)
 
                 # Number of years the investment is active in the planning periods
                 # considering the lifetime of the asset

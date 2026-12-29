@@ -46,7 +46,13 @@ function sol_operational_cost(emp, sets, par, periods, discounter::Discounter)
     return gen_cost, load_shed_cost
 end
 
-_solution_value(x) = Float64(JuMP.value(x))
+# A solver may report a zero as -0.0 (HiGHS does for some fixed columns with a cost).
+# Writing it as 0.0 keeps result tables byte-identical when the values are equal,
+# which the out-of-sample check on fixed investments relies on.
+function _solution_value(x)
+    value = Float64(JuMP.value(x))
+    return iszero(value) ? 0.0 : value
+end
 
 function _strategic_indices(periods::TimeStructure)
     return collect(enumerate(strat_periods(periods)))
@@ -2291,6 +2297,11 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
         "TotAnnualCurtailedRES_GWh",
         "TotAnnualLossesChargeDischarge_GWh",
         "AnnualLossesTransmission_GWh",
+        # AvgELPrice_EuroPerMWh above is a plain mean over nodes and hours, as in
+        # InternalEMPIRE. A node without load (an offshore hub with nothing connected)
+        # can price at the load-shedding cost and dominate it, so this column weights
+        # each node-hour by its load and the hour's annual weight instead.
+        "LoadWeightedELPrice_EuroPerMWh",
     ]
     return _write_csv_table(joinpath(output_dir, "results_output_EuropeSummary.csv"), header) do io
         for (period_index, sp) in _strategic_indices(periods)
@@ -2299,11 +2310,20 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
                 generation = _annual_generation(emp, sets, par, sp, combo)
                 avg_co2 = generation == 0 ? 0.0 : emissions / generation
                 prices = Float64[]
+                weighted_price_sum = 0.0
+                weight_sum = 0.0
                 for t in combo, n in nodes(sets)
-                    push!(prices, _flow_balance_price(emp, n, sp, t, discounter))
+                    price = _flow_balance_price(emp, n, sp, t, discounter)
+                    push!(prices, price)
+                    weight = multiple_strat(sp, t) * sload(par, n, t)
+                    if !isnan(price) && weight > 0
+                        weighted_price_sum += weight * price
+                        weight_sum += weight
+                    end
                 end
                 valid_prices = filter(!isnan, prices)
                 avg_price = isempty(valid_prices) ? NaN : sum(valid_prices) / length(valid_prices)
+                load_weighted_price = weight_sum == 0 ? NaN : weighted_price_sum / weight_sum
                 first_time = first(first(opscenarios(first(repr_periods(sp)))))
                 co2_price_value = _emission_price(emp, par, sp, combo.index, first_time, discounter)
                 _write_csv_row(io, [
@@ -2318,6 +2338,7 @@ function write_europe_summary_report_csv(output_dir::AbstractString, emp::JuMP.A
                     sum(_scenario_curtailment(emp, par, n, g, sp, combo) for (n, g) in node_generators(sets) if _is_res_generator(sets, g); init = 0.0) / 1000,
                     sum(_scenario_storage_losses(emp, par, n, s, sp, combo) for (n, s) in node_storages(sets); init = 0.0) / 1000,
                     sum(_scenario_transmission_losses(emp, par, m, n, sp, combo) for (m, n) in bidir_arcs(sets); init = 0.0) / 1000,
+                    load_weighted_price,
                 ])
             end
         end
