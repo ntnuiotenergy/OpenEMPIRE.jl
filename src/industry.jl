@@ -617,24 +617,21 @@ function create_industry_constraints!(
         params.maximumScrapShare * sum(params.steelYearlyProduction[(node, strategic_index[strategic_period])] for node in industry.SteelProducer; init = 0.0) / params.hoursPerYear)
 
     biomass_constraints = JuMP.ConstraintRef[]
-    for (period_index, strategic_period) in enumerate(strategic_periods), scenario_index in 1:_opscenario_count(strategic_period)
+    for (period_index, strategic_period) in enumerate(strategic_periods), combo in scenario_combos(strategic_period)
         use = JuMP.AffExpr(0.0)
-        for representative_period in repr_periods(strategic_period)
-            scenario = _operational_scenario_at(representative_period, scenario_index)
-            for operational_period in scenario
-                weight = multiple_strat(strategic_period, operational_period)
-                for node in natural_gas_nodes(sets), generator in generators(sets, node)
-                    occursin("bio", lowercase(generator)) || continue
-                    share = occursin("cofiring", lowercase(generator)) ? 0.1 : 1.0
-                    JuMP.add_to_expression!(use, weight * share * 3.6 / par.genEfficiency[generator][operational_period], emp[:genOperational][node, generator, operational_period])
-                end
-                for node in industry.SteelProducer, plant in industry.ActiveSteelPlant
-                    JuMP.add_to_expression!(use, weight * params.steelBiomassConsumption[(plant, period_index)], emp[:steelProduced][node, plant, operational_period])
-                end
+        for operational_period in combo
+            weight = multiple_strat(strategic_period, operational_period)
+            for node in natural_gas_nodes(sets), generator in generators(sets, node)
+                occursin("bio", lowercase(generator)) || continue
+                share = occursin("cofiring", lowercase(generator)) ? 0.1 : 1.0
+                JuMP.add_to_expression!(use, weight * share * 3.6 / par.genEfficiency[generator][operational_period], emp[:genOperational][node, generator, operational_period])
+            end
+            for node in industry.SteelProducer, plant in industry.ActiveSteelPlant
+                JuMP.add_to_expression!(use, weight * params.steelBiomassConsumption[(plant, period_index)], emp[:steelProduced][node, plant, operational_period])
             end
         end
         constraint = @constraint(emp, use <= params.availableBioEnergy[period_index])
-        JuMP.set_name(constraint, "industry_biomass_limit[$(strategic_period)_sc$scenario_index]")
+        JuMP.set_name(constraint, "industry_biomass_limit[$(strategic_period)_sc$(combo.index)]")
         push!(biomass_constraints, constraint)
     end
     emp[:industry_biomass_limit] = biomass_constraints

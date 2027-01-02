@@ -387,10 +387,16 @@ function create_generator_constraints(
     
     @info " - generation limit constraints for hydropower for each node and strategic period"
     _report_progress(progress, "Creating node hydropower limit constraints")
+    combos = Dict(sp => scenario_combos(sp) for sp in SP)
     @constraint(
-    emp,
-    gen_hydro_node_limit[n in N, sp in SP, sc in 1:_opscenario_count(sp); !isnothing(max_hydro_node(par, n))],
-    sum( multiple_strat(sp, t) * genOp[n, g, t] for g in generators(sets, n) if is_hydro(sets, g) for rp in repr_periods(sp) for (scenario_index, scenario) in enumerate(opscenarios(rp)) if scenario_index == sc for t in scenario; init = 0.0) <= max_hydro_node(par, n)
+        emp,
+        gen_hydro_node_limit[n in N, sp in SP, sc in eachindex(combos[sp]); !isnothing(max_hydro_node(par, n))],
+        sum(
+            multiple_strat(sp, t) * genOp[n, g, t]
+            for g in generators(sets, n) if is_hydro(sets, g)
+            for t in combos[sp][sc];
+            init = 0.0,
+        ) <= max_hydro_node(par, n)
     )
 
     #-------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -455,21 +461,19 @@ function create_bioenergy_constraints(
     N = nodes(sets)
     SP = strat_periods(periods)
     genOp = emp[:genOperational]
+    combos = Dict(sp => scenario_combos(sp) for sp in SP)
 
     if par.availableBioEnergy !== nothing
         @constraint(
             emp,
-            max_bio_availability[sp in SP, sc in 1:_opscenario_count(sp)],
+            max_bio_availability[sp in SP, sc in eachindex(combos[sp])],
             sum(
                 multiple_strat(sp, t) *
                 (occursin("cofiring", lowercase(g)) ? 0.1 : 1.0) *
                 genOp[n, g, t] * 3.6 / par.genEfficiency[g][sp]
                 for n in N
                 for g in generators(sets, n) if occursin("bio", lowercase(g))
-                for rp in repr_periods(sp)
-                for (scenario_index, scenario) in enumerate(opscenarios(rp))
-                if scenario_index == sc
-                for t in scenario;
+                for t in combos[sp][sc];
                 init = 0.0
             ) <= available_bioenergy(par, sp)
         )
@@ -478,14 +482,11 @@ function create_bioenergy_constraints(
     if !isempty(par.genMaxBiomethaneAvailability)
         @constraint(
             emp,
-            gen_fuel_use_limit[n in N, sp in SP, sc in 1:_opscenario_count(sp)],
+            gen_fuel_use_limit[n in N, sp in SP, sc in eachindex(combos[sp])],
             sum(
                 multiple_strat(sp, t) * genOp[n, g, t] * 3.6 / par.genEfficiency[g][sp]
                 for g in generators(sets, n) if occursin("biomethane", lowercase(g))
-                for rp in repr_periods(sp)
-                for (scenario_index, scenario) in enumerate(opscenarios(rp))
-                if scenario_index == sc
-                for t in scenario;
+                for t in combos[sp][sc];
                 init = 0.0
             ) <= 1e3 * max_biomethane_availability(par, n, sp)
         )
@@ -738,12 +739,6 @@ function create_transmission_constraints(
     return nothing
 end
 
-
-function _opscenario_count(sp)
-    first_rp = first(repr_periods(sp))
-    return length(opscenarios(first_rp))
-end
-
 function create_emission_constraints(
     emp::JuMP.AbstractModel,
     sets,
@@ -757,18 +752,19 @@ function create_emission_constraints(
 
     @info "Creating emission constraints"
     SP = strat_periods(periods)
-    cap_count = sum(_opscenario_count(sp) for sp in SP)
+    combos = Dict(sp => scenario_combos(sp) for sp in SP)
+    cap_count = sum(length(combos[sp]) for sp in SP)
     _report_progress(progress, "Creating emission-cap constraints ($cap_count constraints)")
 
     N = nodes(sets)
     genOp = emp[:genOperational]
     strategic_index = Dict(period => index for (index, period) in enumerate(SP))
 
-    @variable(emp, nodeEmission[N, sp in SP, sc in 1:_opscenario_count(sp)])
+    @variable(emp, nodeEmission[N, sp in SP, sc in eachindex(combos[sp])])
 
     @constraint(
         emp,
-        node_emission[n in N, sp in SP, sc in 1:_opscenario_count(sp)],
+        node_emission[n in N, sp in SP, sc in eachindex(combos[sp])],
         nodeEmission[n, sp, sc] ==
             sum(
                 multiple_strat(sp, t) *
@@ -776,10 +772,7 @@ function create_emission_constraints(
                 (3.6 / par.genEfficiency[g][sp]) *
                 genOp[n, g, t]
                 for g in generators(sets, n)
-                for rp in repr_periods(sp)
-                for (scenario_index, scenario) in enumerate(opscenarios(rp))
-                if scenario_index == sc
-                for t in scenario;
+                for t in combos[sp][sc];
                 init = 0.0
             ) +
             (hydrogen && n in hydrogen_sets(sets).ReformerLocation ?
@@ -788,26 +781,20 @@ function create_emission_constraints(
                     par.Hydrogen.reformerEmissionFactor[(plant, strategic_index[sp])] *
                     emp[:reformerHydrogenTon][n, plant, t]
                     for plant in hydrogen_sets(sets).ReformerPlant
-                    for rp in repr_periods(sp)
-                    for (scenario_index, scenario) in enumerate(opscenarios(rp))
-                    if scenario_index == sc
-                    for t in scenario;
+                    for t in combos[sp][sc];
                     init = 0.0,
                 ) : 0.0) +
             (industry ?
                 sum(
                     multiple_strat(sp, t) * industry_emissions(emp, sets, par, n, t)
-                    for rp in repr_periods(sp)
-                    for (scenario_index, scenario) in enumerate(opscenarios(rp))
-                    if scenario_index == sc
-                    for t in scenario;
+                    for t in combos[sp][sc];
                     init = JuMP.AffExpr(0.0),
                 ) : 0.0)
     )
 
     return @constraint(
         emp,
-        emission_cap[sp in SP, sc in 1:_opscenario_count(sp); co2_cap(par, sp) !== nothing],
+        emission_cap[sp in SP, sc in eachindex(combos[sp]); co2_cap(par, sp) !== nothing],
         sum(nodeEmission[n, sp, sc] for n in N; init = 0.0) <= 1e6 * co2_cap(par, sp)
     )
 end

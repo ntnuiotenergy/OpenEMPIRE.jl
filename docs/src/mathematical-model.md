@@ -729,3 +729,19 @@ and validated but do not yet receive their own capacity limit.
 
 For out-of-sample operation, completed strategic investments are fixed and investment-only constraints are omitted. This leaves the operational dispatch problem for the supplied scenario tree.
 
+### Annual limits per scenario combo
+
+Some limits apply to a whole year of operation, not to a single representative period:
+
+- the CO2 emission cap (`emission_cap`, with `node_emission` summing emissions per node)
+- the hydropower limit per node (`gen_hydro_node_limit`)
+- the bioenergy limit (`max_bio_availability`)
+- the biomethane limit per node (`gen_fuel_use_limit`)
+- with the industry module, the biomass limit that includes steel production (`industry_biomass_limit`)
+
+A year of operation is built from one operational scenario in each representative period. `scenario_combos(sp)` returns these combinations for strategic period `sp`: combo `i` holds operational scenario `i` of every representative period. Each limit is imposed once per combo, on the sum over the combo's operational periods, each scaled with `multiple_strat` to the strategic period. The constraints are indexed by the combo's position `i`, which is also the scenario index in `results_output_EuropeSummary.csv`.
+
+What a combo represents depends on how the scenarios were generated. The scenario generator draws the weather year and hour window separately for each season, so the weather in combo `i` is an arbitrary pairing of seasons, not one historical year. The gas scenario is the exception: operational scenarios are numbered `(weather - 1) * gas_scenarios + g`, so combo `i` keeps the same gas scenario in every season.
+
+A limit imposed per combo therefore holds for each of these index-aligned combos. It is neither a worst case over every pairing of seasons nor a limit on the expected value.
+
